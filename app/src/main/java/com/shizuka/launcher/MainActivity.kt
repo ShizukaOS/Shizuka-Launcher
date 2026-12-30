@@ -1,0 +1,588 @@
+package com.shizuka.launcher
+
+import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.MediaStore
+import android.provider.Settings
+import android.util.Log
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.shizuka.launcher.data.AppInfo
+import com.shizuka.launcher.data.AppRepository
+import com.shizuka.launcher.data.DockSlot
+import com.shizuka.launcher.data.LauncherState
+import com.shizuka.launcher.data.SettingsRepository
+import com.shizuka.launcher.data.SortMode
+import com.shizuka.launcher.system.QuickAction
+import com.shizuka.launcher.system.QuickActionsController
+import com.shizuka.launcher.system.QuickResult
+import com.shizuka.launcher.system.QuickState
+import com.shizuka.launcher.system.RootAccess
+import com.shizuka.launcher.system.RootCommand
+import com.shizuka.launcher.system.RootShell
+import com.shizuka.launcher.system.RootStatusRepository
+import com.shizuka.launcher.system.RootUiState
+import com.shizuka.launcher.system.ShadeRepository
+import com.shizuka.launcher.ui.DockAction
+import com.shizuka.launcher.ui.LauncherScreen
+import com.shizuka.launcher.ui.PAGE_COUNT
+import com.shizuka.launcher.ui.PowerAction
+import com.shizuka.launcher.ui.QuickPanel
+import com.shizuka.launcher.ui.RetroAppPickerDialog
+import com.shizuka.launcher.ui.SettingsWindow
+import com.shizuka.launcher.ui.theme.RetroPalettes
+import com.shizuka.launcher.ui.theme.ShizukaTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+
+/**
+ * Single home activity of the launcher.
+ *
+ * The window itself is transparent (Theme.Wallpaper.NoTitleBar.Fullscreen) and draws
+ * edge-to-edge without painting an opaque background, so the live Android wallpaper
+ * remains visible behind the desktop. The top status bar strip is left empty for the
+ * separate SystemUI taskbar module, which talks to this activity through broadcasts:
+ *
+ *  - incoming: com.retrorice.SWITCH_PAGE with Int extra "page" -> animateScrollToPage();
+ *  - outgoing: com.retrorice.PAGE_CHANGED with Int extra "page" -> current settled page.
+ */
+class MainActivity : ComponentActivity() {
+
+    private enum class Overlay {
+        NONE,
+        SETTINGS,
+        SHADE,
+    }
+
+    private val pageSwitchRequests = Channel<Int>(Channel.CONFLATED)
+    private var switchPageReceiverRegistered = false
+
+    private val switchPageReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_SWITCH_PAGE) return
+            val requestedPage = intent.getIntExtra(EXTRA_PAGE, INVALID_PAGE)
+            if (requestedPage >= 0) {
+                Log.d(TAG, "SWITCH_PAGE -> $requestedPage")
+                pageSwitchRequests.trySend(requestedPage)
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        configureEdgeToEdgeWallpaperWindow()
+
+        setContent {
+            val context = LocalContext.current
+            val settingsRepository = remember { SettingsRepository(context) }
+            val settings by settingsRepository.settings.collectAsState()
+            val palette = remember(settings.paletteId) { RetroPalettes.byId(settings.paletteId) }
+
+            ShizukaTheme(palette = palette) {
+                val repository = remember { AppRepository(context) }
+                val quickController = remember { QuickActionsController(context) }
+                val scope = rememberCoroutineScope()
+
+                var reloadToken by remember { mutableIntStateOf(0) }
+                var overlay by remember { mutableStateOf(Overlay.NONE) }
+                var pickerForAction by remember { mutableStateOf<DockAction?>(null) }
+                var rootState by remember { mutableStateOf(RootUiState()) }
+                var quickState by remember { mutableStateOf(QuickState()) }
+                val shadeConnected by ShadeRepository.connected.collectAsState()
+
+                val launcherState by produceState<LauncherState>(
+                    initialValue = LauncherState.Loading,
+                    key1 = settings.iconStyle,
+                    key2 = settings.paletteId,
+                    key3 = reloadToken,
+                ) {
+                    value = LauncherState.Loading
+                    value = try {
+                        val loaded = repository.loadLaunchableApps(settings, palette)
+                        if (loaded.isEmpty()) LauncherState.Empty else LauncherState.Ready(loaded)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Log.e(TAG, "Unable to load launchable apps", error)
+                        LauncherState.Error(error.message ?: "Не удалось загрузить приложения")
+                    }
+                }
+
+                val allApps = (launcherState as? LauncherState.Ready)?.apps.orEmpty()
+                val visibleApps = remember(
+                    allApps,
+                    settings.hiddenApps,
+                    settings.sortMode,
+                    settings.launchCounts,
+                ) {
+                    val filtered = allApps.filterNot { it.key in settings.hiddenApps }
+                    when (settings.sortMode) {
+                        SortMode.LABEL_ASC -> filtered
+                        SortMode.LABEL_DESC -> filtered.reversed()
+                        SortMode.MOST_USED -> filtered.sortedWith(
+                            compareByDescending<AppInfo> { settings.launchCounts[it.key] ?: 0 }
+                                .thenBy { it.label.lowercase(Locale.getDefault()) }
+                        )
+                    }
+                }
+
+                // Five pages by contract; overflow pages appear only when the current
+                // grid cannot fit every visible app, so no app is ever dropped.
+                val pageCount = maxOf(
+                    PAGE_COUNT,
+                    (visibleApps.size + settings.perPage - 1) / settings.perPage,
+                )
+                val pagerState = rememberPagerState(
+                    initialPage = 0,
+                    pageCount = { pageCount },
+                )
+
+                LaunchedEffect(pageCount) {
+                    if (pagerState.currentPage >= pageCount) {
+                        pagerState.scrollToPage(pageCount - 1)
+                    }
+                }
+
+                // SWITCH_PAGE -> smooth scroll. collectLatest cancels a running scroll
+                // when a fresher command arrives, so the taskbar always wins.
+                LaunchedEffect(pagerState) {
+                    pageSwitchRequests.receiveAsFlow().collectLatest { requestedPage ->
+                        val target = requestedPage.coerceIn(0, pagerState.pageCount - 1)
+                        pagerState.animateScrollToPage(target)
+                    }
+                }
+
+                LaunchedEffect(Unit) {
+                    val managers = withContext(Dispatchers.IO) {
+                        RootStatusRepository.detectManagers(context)
+                    }
+                    rootState = rootState.copy(managers = managers)
+                }
+
+                LaunchedEffect(overlay) {
+                    if (overlay == Overlay.SHADE) {
+                        quickState = withContext(Dispatchers.IO) { quickController.readState() }
+                    }
+                }
+
+                fun showToast(message: String) {
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                }
+
+                fun checkRoot() {
+                    if (rootState.busy) return
+                    rootState = rootState.copy(busy = true, message = "Проверка su -c id...")
+                    scope.launch {
+                        val access = RootStatusRepository.checkRootAccess(force = true)
+                        val managers = withContext(Dispatchers.IO) {
+                            RootStatusRepository.detectManagers(context)
+                        }
+                        rootState = rootState.copy(
+                            busy = false,
+                            managers = managers,
+                            rootAccess = access,
+                            message = if (access == RootAccess.GRANTED) {
+                                "su: доступ получен (uid=0)"
+                            } else {
+                                "su: доступ запрещён или отсутствует"
+                            },
+                        )
+                    }
+                }
+
+                fun readKsud() {
+                    if (rootState.busy) return
+                    rootState = rootState.copy(busy = true, message = "Чтение версии ksud...")
+                    scope.launch {
+                        val version = RootStatusRepository.readKsudVersion(force = true)
+                        rootState = rootState.copy(
+                            busy = false,
+                            ksudVersion = version,
+                            message = if (version != null) {
+                                "ksud: $version"
+                            } else {
+                                "ksud не найден или нет root"
+                            },
+                        )
+                    }
+                }
+
+                fun runPower(action: PowerAction) {
+                    if (!settings.rootCommandsEnabled) {
+                        showToast("Сначала включите root-команды")
+                        return
+                    }
+                    val command = when (action) {
+                        PowerAction.REBOOT -> RootCommand.REBOOT
+                        PowerAction.RECOVERY -> RootCommand.REBOOT_RECOVERY
+                        PowerAction.BOOTLOADER -> RootCommand.REBOOT_BOOTLOADER
+                    }
+                    rootState = rootState.copy(busy = true, message = "Команда: ${command.shell}")
+                    scope.launch {
+                        val result = RootShell.run(command, timeoutSeconds = 6L)
+                        rootState = rootState.copy(
+                            busy = false,
+                            message = if (result.ok) {
+                                "Команда выполнена: ${command.shell}"
+                            } else {
+                                "Ответ: ${result.output.ifBlank { "код ${result.exitCode}" }}"
+                            },
+                        )
+                        if (!result.ok) {
+                            showToast("Питание: ${result.output.ifBlank { "код ${result.exitCode}" }}")
+                        }
+                    }
+                }
+
+                fun toggleQuick(action: QuickAction) {
+                    scope.launch {
+                        val result = quickController.toggle(action, settings.rootCommandsEnabled)
+                        quickState = withContext(Dispatchers.IO) { quickController.readState() }
+                        when (result) {
+                            is QuickResult.Success -> showToast(result.message)
+                            is QuickResult.Failure -> showToast(result.message)
+                            QuickResult.OpenedSettings -> Unit
+                        }
+                    }
+                }
+
+                fun openNotificationAccess() {
+                    val listenerIntent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (!startActivitySafely(listenerIntent)) {
+                        startActivitySafely(
+                            Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+
+                val launchApp: (AppInfo) -> Unit = { app ->
+                    if (launchComponent(app.packageName, app.activityName, app.label)) {
+                        settingsRepository.incrementLaunch(app.key)
+                    }
+                }
+
+                val onDockSlotClick: (DockSlot) -> Unit = { slot ->
+                    when (slot) {
+                        is DockSlot.Builtin -> {
+                            if (!launchDockAction(slot.action)) {
+                                pickerForAction = slot.action
+                            }
+                        }
+
+                        is DockSlot.Pinned -> {
+                            if (launchComponent(slot.packageName, slot.activityName, slot.label)) {
+                                settingsRepository.incrementLaunch(slot.key)
+                            }
+                        }
+                    }
+                }
+
+                val openShade: (() -> Unit)? = if (settings.shadeEnabled) {
+                    { overlay = Overlay.SHADE }
+                } else {
+                    null
+                }
+
+                BackHandler(enabled = overlay != Overlay.NONE) {
+                    overlay = Overlay.NONE
+                }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LauncherScreen(
+                        state = launcherState,
+                        apps = visibleApps,
+                        settings = settings,
+                        pagerState = pagerState,
+                        onLaunchApp = launchApp,
+                        onDockSlotClick = onDockSlotClick,
+                        onPageChanged = ::notifyPageChanged,
+                        onOpenSettings = { overlay = Overlay.SETTINGS },
+                        onOpenShade = openShade,
+                        onRetry = { reloadToken++ },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+
+                    when (overlay) {
+                        Overlay.SETTINGS -> SettingsWindow(
+                            settings = settings,
+                            apps = allApps,
+                            repository = settingsRepository,
+                            rootState = rootState,
+                            shadeConnected = shadeConnected,
+                            onCheckRoot = { checkRoot() },
+                            onReadKsud = { readKsud() },
+                            onPowerAction = { action -> runPower(action) },
+                            onOpenNotificationAccess = { openNotificationAccess() },
+                            onDismiss = { overlay = Overlay.NONE },
+                        )
+
+                        Overlay.SHADE -> QuickPanel(
+                            quickState = quickState,
+                            rootCommandsEnabled = settings.rootCommandsEnabled,
+                            onToggleQuick = { action -> toggleQuick(action) },
+                            onOpenNotificationAccess = { openNotificationAccess() },
+                            onOpenSettings = { overlay = Overlay.SETTINGS },
+                            onClose = { overlay = Overlay.NONE },
+                        )
+
+                        Overlay.NONE -> Unit
+                    }
+                }
+
+                pickerForAction?.let { action ->
+                    RetroAppPickerDialog(
+                        missingAction = action,
+                        apps = visibleApps,
+                        onSelect = { app ->
+                            launchApp(app)
+                            pickerForAction = null
+                        },
+                        onDismiss = { pickerForAction = null },
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!switchPageReceiverRegistered) {
+            // EXPORTED is required on Android 13+ because SystemUI (another process)
+            // sends SWITCH_PAGE to this dynamically registered receiver.
+            ContextCompat.registerReceiver(
+                this,
+                switchPageReceiver,
+                IntentFilter(ACTION_SWITCH_PAGE),
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+            switchPageReceiverRegistered = true
+        }
+    }
+
+    override fun onStop() {
+        if (switchPageReceiverRegistered) {
+            try {
+                unregisterReceiver(switchPageReceiver)
+            } catch (_: IllegalArgumentException) {
+                // Already unregistered by the framework; nothing to clean up.
+            }
+            switchPageReceiverRegistered = false
+        }
+        super.onStop()
+    }
+
+    /**
+     * Keeps the framework wallpaper theme while turning the window truly edge-to-edge.
+     * Theme.Wallpaper.NoTitleBar.Fullscreen sets FLAG_FULLSCREEN; it is cleared so the
+     * status bar exists and WindowInsets.statusBars reports the strip reserved for the
+     * SystemUI taskbar. System bars stay transparent with light icons.
+     */
+    private fun configureEdgeToEdgeWallpaperWindow() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+
+        @Suppress("DEPRECATION")
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+            show(WindowInsetsCompat.Type.statusBars())
+            show(WindowInsetsCompat.Type.navigationBars())
+        }
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Desktop apps
+    // ---------------------------------------------------------------------------------
+
+    private fun launchComponent(
+        packageName: String,
+        activityName: String,
+        label: String,
+    ): Boolean {
+        val componentIntent = Intent.makeMainActivity(
+            ComponentName(packageName, activityName)
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        }
+
+        if (startActivitySafely(componentIntent)) return true
+
+        val fallback = packageManager.getLaunchIntentForPackage(packageName)
+        if (fallback != null && startActivitySafely(withLauncherFlags(fallback))) return true
+
+        Toast.makeText(
+            this,
+            "Не удалось запустить «$label»",
+            Toast.LENGTH_SHORT,
+        ).show()
+        return false
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Dock quick-launch targets
+    // ---------------------------------------------------------------------------------
+
+    /**
+     * Resolves and launches the best matching system app for [action].
+     * Returns false when nothing on the device can handle any candidate; MainActivity
+     * then opens [RetroAppPickerDialog] so the user can choose an installed app.
+     */
+    private fun launchDockAction(action: DockAction): Boolean {
+        for (candidate in dockCandidates(action)) {
+            val resolved = try {
+                candidate.resolveActivity(packageManager)
+            } catch (_: Exception) {
+                null
+            }
+            if (resolved == null) continue
+            if (startActivitySafely(candidate)) return true
+        }
+        return false
+    }
+
+    private fun dockCandidates(action: DockAction): List<Intent> = when (action) {
+        DockAction.TERMINAL -> packageLaunchIntents(
+            "com.termux",
+            "jackpal.androidterm",
+            "com.AndroidTerminal",
+        )
+
+        DockAction.FILES -> packageLaunchIntents(
+            "com.sec.android.app.myfiles",
+            "com.google.android.apps.nbu.files",
+            "com.android.fileexplorer",
+            "com.mi.android.globalFileexplorer",
+            "com.oneplus.filemanager",
+            "com.oppo.filemanager",
+            "com.coloros.filemanager",
+            "com.huawei.filemanager",
+            "com.asus.filemanager",
+        ) + listOf(
+            // AOSP DocumentsUI / system document picker as a last-resort file browser.
+            withLauncherFlags(
+                Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*")
+            )
+        )
+
+        DockAction.BROWSER -> listOf(
+            // The default browser (or the system chooser when there is no default).
+            withLauncherFlags(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")))
+        )
+
+        DockAction.CAMERA -> listOf(
+            // Standard system camera entry point.
+            withLauncherFlags(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
+        ) + packageLaunchIntents(
+            "com.sec.android.app.camera",
+            "com.google.android.GoogleCamera",
+            "com.android.camera2",
+            "com.android.camera",
+            "com.google.android.apps.cameralite",
+            "org.codeaurora.snapcam",
+            "com.oplus.camera",
+            "com.oneplus.camera",
+            "com.huawei.camera",
+            "com.xiaomi.camera",
+        ) + listOf(
+            // Any camera that only exposes the capture intent.
+            withLauncherFlags(Intent(MediaStore.ACTION_IMAGE_CAPTURE))
+        )
+
+        DockAction.SETTINGS -> listOf(
+            withLauncherFlags(Intent(Settings.ACTION_SETTINGS))
+        ) + packageLaunchIntents(
+            "com.android.settings",
+            "com.samsung.android.settings",
+        )
+    }
+
+    private fun packageLaunchIntents(vararg packageNames: String): List<Intent> =
+        packageNames.mapNotNull { packageName ->
+            packageManager.getLaunchIntentForPackage(packageName)
+                ?.let(::withLauncherFlags)
+        }
+
+    private fun withLauncherFlags(intent: Intent): Intent =
+        intent.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+        )
+
+    private fun startActivitySafely(intent: Intent): Boolean = try {
+        startActivity(intent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (error: Exception) {
+        Log.w(TAG, "Launch failed for $intent", error)
+        false
+    }
+
+    // ---------------------------------------------------------------------------------
+    // SystemUI taskbar bridge
+    // ---------------------------------------------------------------------------------
+
+    /** Sends the settled page back to SystemUI so the top taskbar can react. */
+    private fun notifyPageChanged(page: Int) {
+        Log.d(TAG, "PAGE_CHANGED -> $page")
+        sendBroadcast(
+            Intent(ACTION_PAGE_CHANGED).putExtra(EXTRA_PAGE, page)
+        )
+    }
+
+    companion object {
+        const val ACTION_SWITCH_PAGE = "com.retrorice.SWITCH_PAGE"
+        const val ACTION_PAGE_CHANGED = "com.retrorice.PAGE_CHANGED"
+        const val EXTRA_PAGE = "page"
+
+        private const val INVALID_PAGE = -1
+        private const val TAG = "ShizukaLauncher"
+    }
+}
