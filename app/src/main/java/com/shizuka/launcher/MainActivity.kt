@@ -39,6 +39,9 @@ import com.shizuka.launcher.data.AppInfo
 import com.shizuka.launcher.data.AppRepository
 import com.shizuka.launcher.data.DockSlot
 import com.shizuka.launcher.data.LauncherState
+import com.shizuka.launcher.data.RetroGlyph
+import com.shizuka.launcher.data.RetroGlyphLibrary
+import com.shizuka.launcher.data.RetroIconGenerator
 import com.shizuka.launcher.data.SettingsRepository
 import com.shizuka.launcher.data.SortMode
 import com.shizuka.launcher.system.QuickAction
@@ -113,7 +116,7 @@ class MainActivity : ComponentActivity() {
             val palette = remember(settings.paletteId) { RetroPalettes.byId(settings.paletteId) }
 
             ShizukaTheme(palette = palette) {
-                val repository = remember { AppRepository(context) }
+                val repository = remember { AppRepository.get(context) }
                 val quickController = remember { QuickActionsController(context) }
                 val scope = rememberCoroutineScope()
 
@@ -124,15 +127,27 @@ class MainActivity : ComponentActivity() {
                 var quickState by remember { mutableStateOf(QuickState()) }
                 val shadeConnected by ShadeRepository.connected.collectAsState()
 
+                val cachedApps = remember(settings.iconStyle, settings.paletteId) {
+                    repository.cachedApps(settings.iconStyle, settings.paletteId)
+                }
                 val launcherState by produceState<LauncherState>(
-                    initialValue = LauncherState.Loading,
+                    initialValue = when {
+                        cachedApps == null -> LauncherState.Loading
+                        cachedApps.isEmpty() -> LauncherState.Empty
+                        else -> LauncherState.Ready(cachedApps)
+                    },
                     key1 = settings.iconStyle,
                     key2 = settings.paletteId,
                     key3 = reloadToken,
                 ) {
-                    value = LauncherState.Loading
+                    // Keep the already rendered desktop on screen while refreshing
+                    // (style/palette switch or activity recreation); only show the
+                    // loading panel when there is nothing to display yet.
+                    if (value !is LauncherState.Ready) value = LauncherState.Loading
                     value = try {
+                        val startedAt = android.os.SystemClock.elapsedRealtime()
                         val loaded = repository.loadLaunchableApps(settings, palette)
+                        Log.d(TAG, "loadLaunchableApps: ${android.os.SystemClock.elapsedRealtime() - startedAt}ms, ${loaded.size} apps")
                         if (loaded.isEmpty()) LauncherState.Empty else LauncherState.Ready(loaded)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -143,20 +158,50 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val allApps = (launcherState as? LauncherState.Ready)?.apps.orEmpty()
+                val settingsTile = remember(settings.paletteId) {
+                    val icon = RetroIconGenerator.canvasToBitmap(
+                        RetroGlyphLibrary.render(RetroGlyph.CONTROLS),
+                        palette.iconTones,
+                    )
+                    AppInfo(
+                        label = "Shizuka",
+                        packageName = context.packageName,
+                        activityName = SETTINGS_TILE_ACTIVITY,
+                        icon = icon,
+                    )
+                }
                 val visibleApps = remember(
                     allApps,
                     settings.hiddenApps,
                     settings.sortMode,
+                    settings.appOrder,
                     settings.launchCounts,
+                    settingsTile,
                 ) {
                     val filtered = allApps.filterNot { it.key in settings.hiddenApps }
-                    when (settings.sortMode) {
+                    val positions = settings.appOrder.withIndex()
+                        .associate { (index, key) -> key to index }
+                    val orderedReal = when (settings.sortMode) {
                         SortMode.LABEL_ASC -> filtered
                         SortMode.LABEL_DESC -> filtered.reversed()
                         SortMode.MOST_USED -> filtered.sortedWith(
                             compareByDescending<AppInfo> { settings.launchCounts[it.key] ?: 0 }
                                 .thenBy { it.label.lowercase(Locale.getDefault()) }
                         )
+                        SortMode.CUSTOM -> filtered.sortedWith(
+                            compareBy<AppInfo> { positions[it.key] ?: Int.MAX_VALUE }
+                                .thenBy { it.label.lowercase(Locale.getDefault()) }
+                        )
+                    }
+                    if (settings.sortMode == SortMode.CUSTOM) {
+                        (listOf(settingsTile) + orderedReal).sortedWith(
+                            compareBy<AppInfo> {
+                                positions[it.key]
+                                    ?: if (it.key == settingsTile.key) -1 else Int.MAX_VALUE
+                            }.thenBy { it.label.lowercase(Locale.getDefault()) }
+                        )
+                    } else {
+                        listOf(settingsTile) + orderedReal
                     }
                 }
 
@@ -291,7 +336,9 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val launchApp: (AppInfo) -> Unit = { app ->
-                    if (launchComponent(app.packageName, app.activityName, app.label)) {
+                    if (app.key == SETTINGS_TILE_KEY) {
+                        overlay = Overlay.SETTINGS
+                    } else if (launchComponent(app.packageName, app.activityName, app.label)) {
                         settingsRepository.incrementLaunch(app.key)
                     }
                 }
@@ -305,7 +352,9 @@ class MainActivity : ComponentActivity() {
                         }
 
                         is DockSlot.Pinned -> {
-                            if (launchComponent(slot.packageName, slot.activityName, slot.label)) {
+                            if (slot.key == SETTINGS_TILE_KEY) {
+                                overlay = Overlay.SETTINGS
+                            } else if (launchComponent(slot.packageName, slot.activityName, slot.label)) {
                                 settingsRepository.incrementLaunch(slot.key)
                             }
                         }
@@ -329,6 +378,16 @@ class MainActivity : ComponentActivity() {
                         settings = settings,
                         pagerState = pagerState,
                         onLaunchApp = launchApp,
+                        onReorderApps = { keys ->
+                            settingsRepository.update { current ->
+                                val visibleKeys = keys.toSet()
+                                val hiddenOrder = current.appOrder.filterNot { it in visibleKeys }
+                                current.copy(
+                                    appOrder = keys + hiddenOrder,
+                                    sortMode = SortMode.CUSTOM,
+                                )
+                            }
+                        },
                         onDockSlotClick = onDockSlotClick,
                         onPageChanged = ::notifyPageChanged,
                         onOpenSettings = { overlay = Overlay.SETTINGS },
@@ -582,6 +641,8 @@ class MainActivity : ComponentActivity() {
         const val ACTION_PAGE_CHANGED = "com.retrorice.PAGE_CHANGED"
         const val EXTRA_PAGE = "page"
 
+        private const val SETTINGS_TILE_ACTIVITY = "SettingsShortcut"
+        private const val SETTINGS_TILE_KEY = "com.shizuka.launcher/$SETTINGS_TILE_ACTIVITY"
         private const val INVALID_PAGE = -1
         private const val TAG = "ShizukaLauncher"
     }

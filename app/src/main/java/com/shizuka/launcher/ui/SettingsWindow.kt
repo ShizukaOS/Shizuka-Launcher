@@ -310,7 +310,7 @@ private fun AppearanceTab(
         },
         fontSize = 8.sp,
     )
-    SettingsHint("АВТО: глиф → разбор иконки → монограмма. ГЛИФЫ: только рукописные. СИЛУЭТЫ: контур из иконки. ДИЗЕР: старый Floyd–Steinberg.")
+    SettingsHint("АВТО: глиф → разбор иконки → монограмма. ГЛИФЫ: только рукописные. СИЛУЭТЫ: контур из иконки. ДИЗЕР: упорядоченный дизер 4×4.")
 
     RetroSectionTitle("РАЗМЕР ИКОНОК: ${settings.iconSizeDp} DP")
     RetroSlider(
@@ -378,8 +378,9 @@ private fun DesktopTab(
         options = SortMode.entries.map { it.title },
         selectedIndex = settings.sortMode.ordinal,
         onSelect = { index -> repository.update { it.copy(sortMode = SortMode.entries[index]) } },
-        fontSize = 9.sp,
+        fontSize = 8.sp,
     )
+    SettingsHint("Долгое нажатие на иконку — перетягивание. После перестановки порядок сохраняется как «СВОЙ ПОРЯДОК».")
 
     RetroSectionTitle("СКРЫТЫЕ ПРИЛОЖЕНИЯ (${settings.hiddenApps.size})")
     SettingsHint("Отметьте приложение, чтобы скрыть его с рабочего стола. Настройки и док остаются доступны.")

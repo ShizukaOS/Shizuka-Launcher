@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -31,16 +33,25 @@ import androidx.compose.foundation.pager.PagerState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -48,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -58,9 +70,12 @@ import com.shizuka.launcher.data.LauncherSettings
 import com.shizuka.launcher.data.LauncherState
 import com.shizuka.launcher.ui.theme.LocalRetroPalette
 import com.shizuka.launcher.ui.theme.retroBevel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import kotlin.math.floor
+import kotlin.math.roundToInt
 
 /** Number of desktop pages shown even on a freshly installed device. */
 const val PAGE_COUNT: Int = 5
@@ -68,12 +83,29 @@ const val GRID_COLUMNS: Int = 4
 const val GRID_ROWS: Int = 4
 const val APPS_PER_PAGE: Int = GRID_COLUMNS * GRID_ROWS
 
+private val GRID_H_PADDING = 10.dp
+private val GRID_V_PADDING = 8.dp
+private val GRID_MAX_CELL_HEIGHT = 118.dp
+private val DRAG_EDGE_ZONE = 44.dp
+private const val PAGE_FLIP_DELAY_MS = 420L
+
+private data class DragState(
+    val app: AppInfo,
+    val originIndex: Int,
+    val pointer: Offset,
+    val targetIndex: Int?,
+)
+
 /**
  * Full launcher desktop: paged application grids, square page indicators and the dock.
  *
  * The root applies only the status bar inset, reserving a clean strip for the SystemUI
  * taskbar. No background is painted here, so the live Android wallpaper stays visible.
  * Page count is at least [PAGE_COUNT]; overflow pages are appended automatically.
+ *
+ * Long-press an app tile to drag it: the floating icon follows the finger, hovering
+ * over a cell highlights the drop target, and holding near a page edge flips the pager.
+ * On drop [onReorderApps] receives the new visible-app key order.
  */
 @Composable
 fun LauncherScreen(
@@ -82,6 +114,7 @@ fun LauncherScreen(
     settings: LauncherSettings,
     pagerState: PagerState,
     onLaunchApp: (AppInfo) -> Unit,
+    onReorderApps: (List<String>) -> Unit,
     onDockSlotClick: (DockSlot) -> Unit,
     onPageChanged: (Int) -> Unit,
     onOpenSettings: () -> Unit,
@@ -89,6 +122,18 @@ fun LauncherScreen(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalRetroPalette.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val rootCoordinates = remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val pagerCoordinates = remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var dragState by remember { mutableStateOf<DragState?>(null) }
+
+    val horizontalPaddingPx = with(density) { GRID_H_PADDING.toPx() }
+    val verticalPaddingPx = with(density) { GRID_V_PADDING.toPx() }
+    val maxCellHeightPx = with(density) { GRID_MAX_CELL_HEIGHT.toPx() }
+    val edgeZonePx = with(density) { DRAG_EDGE_ZONE.toPx() }
+
     val allApps = (state as? LauncherState.Ready)?.apps.orEmpty()
     val pages = remember(apps, pagerState.pageCount, settings.perPage) {
         val count = pagerState.pageCount
@@ -117,95 +162,291 @@ fun LauncherScreen(
 
     val coroutineScope = rememberCoroutineScope()
 
+    fun targetIndexAt(pointer: Offset): Int? {
+        val root = rootCoordinates.value ?: return null
+        val pager = pagerCoordinates.value ?: return null
+        if (!root.isAttached || !pager.isAttached || apps.isEmpty()) return null
+        val origin = root.localPositionOf(pager, Offset.Zero)
+        val localX = pointer.x - origin.x
+        val localY = pointer.y - origin.y
+        val width = pager.size.width.toFloat()
+        val height = pager.size.height.toFloat()
+        if (width <= 0f || height <= 0f) return null
+        if (localX < 0f || localX > width || localY < 0f || localY > height) return null
+
+        val columns = settings.gridColumns
+        val rows = settings.gridRows
+        val cellWidth = (width - horizontalPaddingPx * 2f) / columns
+        val cellHeight = ((height - verticalPaddingPx * 2f) / rows)
+            .coerceAtMost(maxCellHeightPx)
+        if (cellWidth <= 0f || cellHeight <= 0f) return null
+        val gridBottom = verticalPaddingPx + rows * cellHeight
+        if (localY < verticalPaddingPx * 0.25f || localY > gridBottom + verticalPaddingPx) {
+            return null
+        }
+
+        val column = floor((localX - horizontalPaddingPx) / cellWidth)
+            .toInt()
+            .coerceIn(0, columns - 1)
+        val row = floor((localY - verticalPaddingPx) / cellHeight)
+            .toInt()
+            .coerceIn(0, rows - 1)
+        // Use targetPage so a drop made while an edge-flip animation is still running
+        // lands on the page the pager is settling to, not the one it is leaving.
+        val globalIndex = pagerState.targetPage * settings.perPage + row * columns + column
+        return globalIndex.coerceIn(0, apps.lastIndex)
+    }
+
+    fun startDrag(app: AppInfo, pointer: Offset) {
+        if (dragState != null) return
+        val originIndex = apps.indexOfFirst { it.key == app.key }
+        if (originIndex < 0) return
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        dragState = DragState(
+            app = app,
+            originIndex = originIndex,
+            pointer = pointer,
+            targetIndex = targetIndexAt(pointer),
+        )
+    }
+
+    fun updateDrag(pointer: Offset) {
+        val current = dragState ?: return
+        dragState = current.copy(
+            pointer = pointer,
+            targetIndex = targetIndexAt(pointer),
+        )
+    }
+
+    fun finishDrag(commit: Boolean) {
+        val current = dragState ?: return
+        dragState = null
+        if (!commit) return
+        val target = targetIndexAt(current.pointer) ?: current.targetIndex ?: return
+        val list = apps.toMutableList()
+        val fromIndex = list.indexOfFirst { it.key == current.app.key }
+        if (fromIndex < 0 || target == fromIndex) return
+        val moved = list.removeAt(fromIndex)
+        list.add(target.coerceIn(0, list.size), moved)
+        onReorderApps(list.map { it.key })
+    }
+
+    val currentDrag = dragState
+    val edgeDir = if (currentDrag != null) {
+        val root = rootCoordinates.value
+        val pager = pagerCoordinates.value
+        if (root != null && pager != null && root.isAttached && pager.isAttached) {
+            val origin = root.localPositionOf(pager, Offset.Zero)
+            val localX = currentDrag.pointer.x - origin.x
+            val localY = currentDrag.pointer.y - origin.y
+            val width = pager.size.width.toFloat()
+            val height = pager.size.height.toFloat()
+            val page = pagerState.targetPage
+            when {
+                localY < 0f || localY > height -> 0
+                localX < edgeZonePx && page > 0 -> -1
+                localX > width - edgeZonePx && page < pagerState.pageCount - 1 -> 1
+                else -> 0
+            }
+        } else {
+            0
+        }
+    } else {
+        0
+    }
+
+    // Holding a dragged icon near the left/right edge flips to the adjacent page.
+    // The effect is keyed only by the edge direction (not by currentPage): after a
+    // flip the finger is still inside the edge zone, so a second flip requires the
+    // user to move out of the zone and back in. This prevents a single hold from
+    // skipping several pages while the pager animation is still running.
+    LaunchedEffect(currentDrag != null, edgeDir) {
+        if (currentDrag != null && edgeDir != 0) {
+            delay(PAGE_FLIP_DELAY_MS)
+            if (dragState != null && !pagerState.isScrollInProgress) {
+                val fromPage = pagerState.targetPage
+                val target = (fromPage + edgeDir)
+                    .coerceIn(0, pagerState.pageCount - 1)
+                if (target != fromPage) {
+                    // Run the pager animation in the composition scope so leaving
+                    // the edge zone mid-animation does not cancel it halfway.
+                    coroutineScope.launch {
+                        if (settings.animations) {
+                            pagerState.animateScrollToPage(target)
+                        } else {
+                            pagerState.scrollToPage(target)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Keep the highlighted cell in sync when the pager flips under a stationary finger.
+    LaunchedEffect(pagerState.targetPage, currentDrag != null) {
+        val current = dragState ?: return@LaunchedEffect
+        val target = targetIndexAt(current.pointer)
+        if (target != current.targetIndex) {
+            dragState = current.copy(targetIndex = target)
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.statusBars),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                when (state) {
-                    LauncherState.Loading -> StatePanel(
-                        title = "[ ЗАГРУЗКА... ]",
-                        message = "Сканирование приложений и генерация ретро-иконок",
-                        onRetry = null,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-
-                    LauncherState.Empty -> StatePanel(
-                        title = "[ ПУСТО ]",
-                        message = "На устройстве не найдено запускаемых приложений.",
-                        onRetry = onRetry,
-                        retryLabel = "[ ОБНОВИТЬ ]",
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-
-                    is LauncherState.Error -> StatePanel(
-                        title = "[ ОШИБКА ]",
-                        message = state.message,
-                        onRetry = onRetry,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-
-                    is LauncherState.Ready -> if (apps.isEmpty()) {
-                        StatePanel(
-                            title = "[ ВСЕ СКРЫТЫ ]",
-                            message = "Все приложения скрыты. Долгое нажатие по индикатору страниц откроет настройки.",
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { rootCoordinates.value = it },
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .onGloballyPositioned { pagerCoordinates.value = it },
+                ) {
+                    when (state) {
+                        LauncherState.Loading -> StatePanel(
+                            title = "[ ЗАГРУЗКА... ]",
+                            message = "Сканирование приложений и генерация ретро-иконок",
                             onRetry = null,
                             modifier = Modifier.align(Alignment.Center),
                         )
-                    } else {
-                        HorizontalPager(
-                            state = pagerState,
-                            modifier = Modifier.fillMaxSize(),
-                            pageSpacing = 0.dp,
-                            beyondViewportPageCount = 1,
-                        ) { page ->
-                            AppGridPage(
-                                apps = pages.getOrElse(page) { emptyList() },
-                                columns = settings.gridColumns,
-                                rows = settings.gridRows,
-                                iconSize = settings.iconSizeDp.dp,
-                                showLabels = settings.showLabels,
-                                onLaunchApp = onLaunchApp,
+
+                        LauncherState.Empty -> StatePanel(
+                            title = "[ ПУСТО ]",
+                            message = "На устройстве не найдено запускаемых приложений.",
+                            onRetry = onRetry,
+                            retryLabel = "[ ОБНОВИТЬ ]",
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+
+                        is LauncherState.Error -> StatePanel(
+                            title = "[ ОШИБКА ]",
+                            message = state.message,
+                            onRetry = onRetry,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+
+                        is LauncherState.Ready -> if (apps.isEmpty()) {
+                            StatePanel(
+                                title = "[ ВСЕ СКРЫТЫ ]",
+                                message = "Все приложения скрыты. Долгое нажатие по индикатору страниц откроет настройки.",
+                                onRetry = null,
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        } else {
+                            HorizontalPager(
+                                state = pagerState,
                                 modifier = Modifier.fillMaxSize(),
+                                pageSpacing = 0.dp,
+                                beyondViewportPageCount = if (currentDrag != null) 2 else 1,
+                            ) { page ->
+                                AppGridPage(
+                                    apps = pages.getOrElse(page) { emptyList() },
+                                    pageStartIndex = page * settings.perPage,
+                                    columns = settings.gridColumns,
+                                    rows = settings.gridRows,
+                                    iconSize = settings.iconSizeDp.dp,
+                                    showLabels = settings.showLabels,
+                                    rootCoordinates = rootCoordinates,
+                                    dragOriginIndex = currentDrag?.originIndex,
+                                    dragTargetIndex = currentDrag?.targetIndex,
+                                    onLaunchApp = onLaunchApp,
+                                    onDragStart = ::startDrag,
+                                    onDrag = ::updateDrag,
+                                    onDragEnd = { finishDrag(commit = true) },
+                                    onDragCancel = { finishDrag(commit = false) },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                    }
+
+                    if (currentDrag != null && edgeDir != 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(
+                                    if (edgeDir < 0) Alignment.CenterStart else Alignment.CenterEnd
+                                )
+                                .padding(horizontal = 4.dp)
+                                .size(width = 28.dp, height = 84.dp)
+                                .retroBevel(backgroundColor = palette.panel, inset = true),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (edgeDir < 0) "<" else ">",
+                                color = palette.textPrimary,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
                             )
                         }
                     }
                 }
-            }
 
-            PageIndicator(
-                currentPage = pagerState.currentPage,
-                pageCount = pagerState.pageCount,
-                onPageSelected = { requestedPage ->
-                    if (state is LauncherState.Ready && apps.isNotEmpty()) {
-                        coroutineScope.launch {
-                            val target = requestedPage.coerceIn(0, pagerState.pageCount - 1)
-                            if (settings.animations) {
-                                pagerState.animateScrollToPage(target)
-                            } else {
-                                pagerState.scrollToPage(target)
+                PageIndicator(
+                    currentPage = pagerState.currentPage,
+                    pageCount = pagerState.pageCount,
+                    onPageSelected = { requestedPage ->
+                        if (state is LauncherState.Ready && apps.isNotEmpty()) {
+                            coroutineScope.launch {
+                                val target = requestedPage.coerceIn(0, pagerState.pageCount - 1)
+                                if (settings.animations) {
+                                    pagerState.animateScrollToPage(target)
+                                } else {
+                                    pagerState.scrollToPage(target)
+                                }
                             }
                         }
-                    }
-                },
-                onOpenSettings = onOpenSettings,
-                onOpenShade = onOpenShade,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 2.dp, bottom = 2.dp),
-            )
+                    },
+                    onOpenSettings = onOpenSettings,
+                    onOpenShade = onOpenShade,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, bottom = 2.dp),
+                )
 
-            RetroDock(
-                slots = settings.dockSlots,
-                apps = allApps,
-                onSlotClick = onDockSlotClick,
-            )
+                RetroDock(
+                    slots = settings.dockSlots,
+                    apps = allApps,
+                    onSlotClick = onDockSlotClick,
+                )
+            }
+
+            // Floating copy of the dragged icon follows the finger above the grid,
+            // clamped to the root bounds so it stays fully visible near screen edges.
+            if (currentDrag != null) {
+                val iconSize = settings.iconSizeDp.dp
+                val floatSizePx = with(density) { (iconSize + 8.dp).toPx() }
+                val rootSize = rootCoordinates.value?.size
+                val maxFloatX = ((rootSize?.width ?: 0) - floatSizePx).coerceAtLeast(0f)
+                val maxFloatY = ((rootSize?.height ?: 0) - floatSizePx).coerceAtLeast(0f)
+                val floatX = (currentDrag.pointer.x - floatSizePx / 2f)
+                    .coerceIn(0f, maxFloatX)
+                val floatY = (currentDrag.pointer.y - floatSizePx / 2f)
+                    .coerceIn(0f, maxFloatY)
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(floatX.roundToInt(), floatY.roundToInt())
+                        }
+                        .graphicsLayer {
+                            scaleX = 1.06f
+                            scaleY = 1.06f
+                        }
+                        .retroBevel(backgroundColor = palette.panel)
+                        .padding(4.dp),
+                ) {
+                    PixelIcon(
+                        bitmap = currentDrag.app.icon,
+                        modifier = Modifier.size(iconSize),
+                    )
+                }
+            }
         }
 
         // Swipe down in the narrow strip right under the taskbar to pull the shade.
@@ -282,23 +523,33 @@ private fun StatePanel(
 
 /**
  * One desktop page: [columns] x [rows] cells. Empty cells stay transparent so the
- * wallpaper shows through between icons.
+ * wallpaper shows through between icons. While dragging, the origin tile is dimmed
+ * and the hovered cell gets a sunken bevel highlight.
  */
 @Composable
 private fun AppGridPage(
     apps: List<AppInfo>,
+    pageStartIndex: Int,
     columns: Int,
     rows: Int,
     iconSize: Dp,
     showLabels: Boolean,
+    rootCoordinates: State<LayoutCoordinates?>,
+    dragOriginIndex: Int?,
+    dragTargetIndex: Int?,
     onLaunchApp: (AppInfo) -> Unit,
+    onDragStart: (AppInfo, Offset) -> Unit,
+    onDrag: (Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalRetroPalette.current
     BoxWithConstraints(modifier = modifier) {
-        val horizontalPadding = 10.dp
-        val verticalPadding = 8.dp
+        val horizontalPadding = GRID_H_PADDING
+        val verticalPadding = GRID_V_PADDING
         val cellHeight = ((maxHeight - verticalPadding - verticalPadding) / rows)
-            .coerceAtMost(118.dp)
+            .coerceAtMost(GRID_MAX_CELL_HEIGHT)
         val maxIconWidth = ((maxWidth - horizontalPadding - horizontalPadding) / columns) - 6.dp
         val fittedIconSize = minOf(iconSize, maxIconWidth).coerceAtLeast(32.dp)
 
@@ -316,20 +567,43 @@ private fun AppGridPage(
                 ) {
                     repeat(columns) { column ->
                         val index = row * columns + column
+                        val globalIndex = pageStartIndex + index
                         val app = apps.getOrNull(index)
+                        val isDropTarget = dragTargetIndex == globalIndex
+                        val isDragOrigin = dragOriginIndex == globalIndex
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight(),
                             contentAlignment = Alignment.Center,
                         ) {
+                            if (isDropTarget) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(4.dp)
+                                        .retroBevel(
+                                            backgroundColor = palette.panel,
+                                            inset = true,
+                                        ),
+                                )
+                            }
                             if (app != null) {
                                 AppTile(
                                     app = app,
                                     iconSize = fittedIconSize,
                                     showLabel = showLabels,
+                                    rootCoordinates = rootCoordinates,
                                     onClick = { onLaunchApp(app) },
-                                    modifier = Modifier.fillMaxSize(),
+                                    onDragStart = { pointer -> onDragStart(app, pointer) },
+                                    onDrag = onDrag,
+                                    onDragEnd = onDragEnd,
+                                    onDragCancel = onDragCancel,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            alpha = if (isDragOrigin) 0.25f else 1f
+                                        },
                                 )
                             }
                         }
@@ -345,15 +619,47 @@ private fun AppTile(
     app: AppInfo,
     iconSize: Dp,
     showLabel: Boolean,
+    rootCoordinates: State<LayoutCoordinates?>,
     onClick: () -> Unit,
+    onDragStart: (Offset) -> Unit,
+    onDrag: (Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalRetroPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
+    val tileCoordinates = remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDrag by rememberUpdatedState(onDrag)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+    val currentOnDragCancel by rememberUpdatedState(onDragCancel)
 
     Column(
         modifier = modifier
+            .onGloballyPositioned { tileCoordinates.value = it }
+            .pointerInput(app.key) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { localPosition ->
+                        val tile = tileCoordinates.value
+                        val root = rootCoordinates.value
+                        if (tile != null && root != null && tile.isAttached && root.isAttached) {
+                            currentOnDragStart(root.localPositionOf(tile, localPosition))
+                        }
+                    },
+                    onDrag = { change, _ ->
+                        val tile = tileCoordinates.value
+                        val root = rootCoordinates.value
+                        if (tile != null && root != null && tile.isAttached && root.isAttached) {
+                            currentOnDrag(root.localPositionOf(tile, change.position))
+                        }
+                        change.consume()
+                    },
+                    onDragEnd = { currentOnDragEnd() },
+                    onDragCancel = { currentOnDragCancel() },
+                )
+            }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,

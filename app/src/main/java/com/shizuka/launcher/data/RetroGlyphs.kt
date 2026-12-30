@@ -18,12 +18,12 @@ enum class RetroGlyph {
     TIKTOK, GALLERY, ARCHIVE, SHIELD, SHIZUKU,
     VPN, HOME, RADIO, SEARCH, KEYBOARD,
     SEND, SAFE, LIVEBOOT, SIM, PINTEREST,
-    CODE,
+    CODE, CONTROLS,
 }
 
 object RetroGlyphLibrary {
 
-    const val VERSION = 3
+    const val VERSION = 4
 
     private const val SIZE = 32
     private val INK = RetroTones.INK
@@ -138,6 +138,7 @@ object RetroGlyphLibrary {
             RetroGlyph.SIM -> drawSim(canvas)
             RetroGlyph.PINTEREST -> drawPinterest(canvas)
             RetroGlyph.CODE -> drawCode(canvas)
+            RetroGlyph.CONTROLS -> drawControls(canvas)
         }
     }
 
@@ -544,6 +545,20 @@ object RetroGlyphLibrary {
         c.path(LIGHT, 3, 12 to 9, 6 to 15, 12 to 21)
         c.path(LIGHT, 3, 18 to 9, 24 to 15, 18 to 21)
         c.line(19, 8, 11, 22, MID, 2)
+    }
+
+    private fun drawControls(c: PixelCanvas) {
+        RetroBadge.draw(c, paper = true)
+        // Three horizontal sliders: chunky ink knobs with a mid-tone centre.
+        val rows = intArrayOf(10, 16, 22)
+        val knobs = intArrayOf(17, 9, 14)
+        for (index in rows.indices) {
+            val y = rows[index]
+            c.fillRect(7, y, 16, 2, INK)
+            val x = knobs[index]
+            c.fillRect(x, y - 2, 4, 6, INK)
+            c.fillRect(x + 1, y, 2, 2, MID)
+        }
     }
 
     // ---------------------------------------------------------------------------------
