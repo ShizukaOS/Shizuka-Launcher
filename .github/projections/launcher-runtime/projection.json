@@ -1,0 +1,27 @@
+{
+  "id": "launcher-runtime",
+  "title": "Launcher runtime",
+  "extractor": {
+    "sources": [
+      ".github/projections/launcher-runtime/extract.mjs"
+    ],
+    "access": "files",
+    "command": [
+      "node",
+      ".github/projections/launcher-runtime/extract.mjs"
+    ]
+  },
+  "renderer": {
+    "sources": [
+      ".github/projections/launcher-runtime/renderer/src",
+      ".github/projections/launcher-runtime/renderer/package.json",
+      ".github/projections/launcher-runtime/renderer/renderer.json",
+      ".github/projections/launcher-runtime/renderer/vite.config.ts",
+      ".github/projections/launcher-runtime/renderer/tsconfig.json"
+    ],
+    "source": ".github/projections/launcher-runtime/renderer"
+  },
+  "tokens": {
+    "estimator": "1"
+  }
+}
