@@ -330,7 +330,24 @@ private fun AppearanceTab(
     RetroCheckbox(
         checked = settings.animations,
         onCheckedChange = { checked -> repository.update { it.copy(animations = checked) } },
-        label = "АНИМАЦИЯ ПЕРЕКЛЮЧЕНИЯ СТРАНИЦ",
+        label = "АНИМАЦИЯ ПЕРЕКЛЮЧЕНИЯ СТРАНИЦ И ПЕРЕСТАНОВКИ",
+    )
+
+    RetroSectionTitle("ЗАТЕМНЕНИЕ ОБОЕВ: ${settings.wallpaperDim}%")
+    RetroSlider(
+        value = settings.wallpaperDim / 80f,
+        onValueChange = { fraction ->
+            val dim = (fraction * 80f).roundToInt().coerceIn(0, 80)
+            repository.update { it.copy(wallpaperDim = dim) }
+        },
+        steps = 80,
+    )
+    SettingsHint("Полупрозрачный слой поверх живых обоев (0–80 %). Корневой фон остаётся прозрачным.")
+
+    RetroCheckbox(
+        checked = settings.showClockWidget,
+        onCheckedChange = { checked -> repository.update { it.copy(showClockWidget = checked) } },
+        label = "ВИДЖЕТ ЧАСОВ И ДАТЫ",
     )
 
     if (apps.isNotEmpty()) {
@@ -380,7 +397,13 @@ private fun DesktopTab(
         onSelect = { index -> repository.update { it.copy(sortMode = SortMode.entries[index]) } },
         fontSize = 8.sp,
     )
-    SettingsHint("Долгое нажатие на иконку — перетягивание. После перестановки порядок сохраняется как «СВОЙ ПОРЯДОК».")
+    SettingsHint("Долгое нажатие на иконку — перетягивание. После перестановки порядок сохраняется как «СВОЙ ПОРЯДОК». Иконку можно перетащить прямо на слот дока, чтобы закрепить приложение.")
+    SettingsHint("Свайп вверх по рабочему столу или кнопка [ ПОИСК ] в индикаторе открывает поиск приложений.")
+    RetroCheckbox(
+        checked = settings.doubleTapSleep,
+        onCheckedChange = { checked -> repository.update { it.copy(doubleTapSleep = checked) } },
+        label = "ДВОЙНОЙ ТАП ПО ПУСТОЙ ЯЧЕЙКЕ — ВЫКЛЮЧИТЬ ЭКРАН (ROOT)",
+    )
 
     RetroSectionTitle("СКРЫТЫЕ ПРИЛОЖЕНИЯ (${settings.hiddenApps.size})")
     SettingsHint("Отметьте приложение, чтобы скрыть его с рабочего стола. Настройки и док остаются доступны.")
@@ -417,6 +440,7 @@ private fun DockTab(
     val palette = LocalRetroPalette.current
     RetroSectionTitle("СЛОТЫ ДОКА")
     SettingsHint("Пять слотов: встроенное действие или закреплённое приложение.")
+    SettingsHint("Перетащите иконку с рабочего стола на слот дока, чтобы закрепить приложение. Долгое нажатие на слот — перенос по дока или вынос вверх для удаления закреплённого приложения.")
     for (index in 0 until DockSlots.SLOT_COUNT) {
         val slot = settings.dockSlots.getOrNull(index) ?: DockSlots.DEFAULT[index]
         val title = when (slot) {
@@ -466,6 +490,13 @@ private fun DockTab(
             )
         }
     }
+    Spacer(Modifier.heightIn(min = 8.dp))
+    RetroButton(
+        text = "[ СБРОСИТЬ ДОК ]",
+        onClick = { repository.update { it.copy(dockSlots = DockSlots.DEFAULT) } },
+        fontSize = 9.sp,
+    )
+    SettingsHint("Сброс возвращает пять встроенных действий: Терминал, Файлы, Браузер, Камера, Настройки.")
 }
 
 @Composable
@@ -507,6 +538,7 @@ private fun PanelTab(
     Spacer(Modifier.heightIn(min = 6.dp))
     SettingsHint("Свайп вниз в верхней зоне экрана или по индикатору страниц открывает шторку. Закрытие — кнопка [x], клик по затемнению или Back.")
     SettingsHint("Быстрые действия в шторке: WI-FI, ДАННЫЕ, САМОЛЁТ, BLUETOOTH. Без root они открывают системные настройки.")
+    SettingsHint("Уведомления группируются по приложениям: иконка, счётчик, сворачивание группы, кнопки действий и открытие уведомления нажатием.")
 }
 
 @Composable
@@ -831,13 +863,6 @@ private fun replaceDockSlot(
     slot: DockSlot,
 ) {
     repository.update { current ->
-        val slots = current.dockSlots.toMutableList()
-        while (slots.size < DockSlots.SLOT_COUNT) {
-            slots.add(DockSlots.DEFAULT[slots.size])
-        }
-        if (index in 0 until DockSlots.SLOT_COUNT) {
-            slots[index] = slot
-        }
-        current.copy(dockSlots = slots.take(DockSlots.SLOT_COUNT))
+        current.copy(dockSlots = DockSlots.replace(current.dockSlots, index, slot))
     }
 }

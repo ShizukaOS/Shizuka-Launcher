@@ -2,6 +2,7 @@ package com.shizuka.launcher.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -13,13 +14,18 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -29,11 +35,20 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shizuka.launcher.data.AppInfo
@@ -44,6 +59,7 @@ import com.shizuka.launcher.ui.theme.retroBevel
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** Five built-in quick-launch targets; each can be replaced by a pinned app in settings. */
@@ -55,12 +71,25 @@ enum class DockAction(val label: String) {
     SETTINGS("Настройки"),
 }
 
+private data class DockDragState(
+    val fromIndex: Int,
+    /** Pointer position in the dock container's local coordinates. */
+    val pointer: Offset,
+    val targetIndex: Int?,
+    val outside: Boolean,
+)
+
 /**
  * Retro window pinned above the navigation bar.
  *
  * The navigation bar inset is applied here (inside the dock) so the wallpaper remains
  * visible behind a transparent gesture bar. The dock itself never draws a taskbar or a
  * status bar: the top strip belongs to SystemUI.
+ *
+ * Long-press a slot to drag it onto another slot (reorder) or upward out of the dock
+ * to remove a pinned app (the slot falls back to its built-in action). While a desktop
+ * icon is dragged over the dock, [dropTargetIndex] highlights the slot that would be
+ * replaced by the pinned app.
  */
 @Composable
 fun RetroDock(
@@ -68,13 +97,77 @@ fun RetroDock(
     apps: List<AppInfo>,
     onSlotClick: (DockSlot) -> Unit,
     modifier: Modifier = Modifier,
+    dropTargetIndex: Int? = null,
+    onReorderDock: (Int, Int) -> Unit = { _, _ -> },
+    onRemoveDockSlot: (Int) -> Unit = {},
+    onSlotCoordinates: (Int, LayoutCoordinates) -> Unit = { _, _ -> },
 ) {
     val palette = LocalRetroPalette.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val appsByKey = remember(apps) { apps.associateBy { it.key } }
+    val normalizedSlots = remember(slots) { DockSlots.normalized(slots) }
+
+    val dockCoordinates = remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val slotCoordinates = remember { arrayOfNulls<LayoutCoordinates>(DockSlots.SLOT_COUNT) }
+    var drag by remember { mutableStateOf<DockDragState?>(null) }
+
+    val removeThresholdPx = with(density) { 16.dp.toPx() }
+
+    fun slotIndexAt(pointer: Offset): Int? {
+        val dock = dockCoordinates.value ?: return null
+        if (!dock.isAttached) return null
+        for (index in 0 until DockSlots.SLOT_COUNT) {
+            val coords = slotCoordinates[index] ?: continue
+            if (!coords.isAttached) continue
+            val bounds = dock.localBoundingBoxOf(coords, clipBounds = false)
+            if (bounds.contains(pointer)) return index
+        }
+        return null
+    }
+
+    fun startDockDrag(index: Int, pointer: Offset) {
+        if (drag != null) return
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        drag = DockDragState(
+            fromIndex = index,
+            pointer = pointer,
+            targetIndex = slotIndexAt(pointer),
+            outside = pointer.y < -removeThresholdPx,
+        )
+    }
+
+    fun updateDockDrag(pointer: Offset) {
+        val current = drag ?: return
+        val target = slotIndexAt(pointer)
+        val outside = pointer.y < -removeThresholdPx
+        if (target != current.targetIndex || outside != current.outside) {
+            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+        }
+        drag = current.copy(pointer = pointer, targetIndex = target, outside = outside)
+    }
+
+    fun finishDockDrag(commit: Boolean) {
+        val current = drag ?: return
+        drag = null
+        if (!commit) return
+        val target = slotIndexAt(current.pointer)
+        val slot = normalizedSlots.getOrNull(current.fromIndex) ?: return
+        if (target != null && target != current.fromIndex) {
+            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+            onReorderDock(current.fromIndex, target)
+        } else if (current.outside && slot is DockSlot.Pinned) {
+            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+            onRemoveDockSlot(current.fromIndex)
+        }
+    }
+
+    val currentDrag = drag
 
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .onGloballyPositioned { dockCoordinates.value = it }
             .windowInsetsPadding(WindowInsets.navigationBars)
             .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 8.dp),
     ) {
@@ -86,12 +179,115 @@ fun RetroDock(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             repeat(DockSlots.SLOT_COUNT) { index ->
-                val slot = slots.getOrNull(index) ?: DockSlots.DEFAULT[index]
+                val slot = normalizedSlots[index]
                 DockButton(
                     slot = slot,
                     app = (slot as? DockSlot.Pinned)?.let { appsByKey[it.key] },
+                    isDropTarget = dropTargetIndex == index || currentDrag?.targetIndex == index,
+                    isDragging = currentDrag?.fromIndex == index,
+                    dockCoordinates = dockCoordinates,
                     onClick = { onSlotClick(slot) },
-                    modifier = Modifier.weight(1f),
+                    onDragStart = { pointer -> startDockDrag(index, pointer) },
+                    onDrag = ::updateDockDrag,
+                    onDragEnd = { finishDockDrag(commit = true) },
+                    onDragCancel = { finishDockDrag(commit = false) },
+                    onPositioned = { coords ->
+                        slotCoordinates[index] = coords
+                        onSlotCoordinates(index, coords)
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("dock_slot_$index"),
+                )
+            }
+        }
+
+        // Floating copy of the dragged dock slot follows the finger, even above the dock.
+        if (currentDrag != null) {
+            val floatSize = 38.dp
+            val floatSizePx = with(density) { floatSize.toPx() }
+            val slot = normalizedSlots.getOrNull(currentDrag.fromIndex)
+            if (slot != null) {
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                (currentDrag.pointer.x - floatSizePx / 2f).roundToInt(),
+                                (currentDrag.pointer.y - floatSizePx / 2f).roundToInt(),
+                            )
+                        }
+                        .graphicsLayer {
+                            scaleX = 1.06f
+                            scaleY = 1.06f
+                        }
+                        .retroBevel(backgroundColor = palette.panel)
+                        .padding(4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    DockSlotIcon(
+                        slot = slot,
+                        app = (slot as? DockSlot.Pinned)?.let { appsByKey[it.key] },
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            }
+        }
+
+        if (currentDrag != null &&
+            currentDrag.outside &&
+            normalizedSlots.getOrNull(currentDrag.fromIndex) is DockSlot.Pinned
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = (-38).dp)
+                    .retroBevel(backgroundColor = palette.window)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "ОТПУСТИТЕ, ЧТОБЫ УБРАТЬ ИЗ ДОКА",
+                    color = palette.textPrimary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.sp,
+                    lineHeight = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DockSlotIcon(
+    slot: DockSlot,
+    app: AppInfo?,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalRetroPalette.current
+    when (slot) {
+        is DockSlot.Builtin -> DockGlyph(
+            action = slot.action,
+            color = palette.textPrimary,
+            modifier = modifier,
+        )
+
+        is DockSlot.Pinned -> if (app != null) {
+            PixelIcon(
+                bitmap = app.icon,
+                modifier = modifier,
+            )
+        } else {
+            Box(
+                modifier = modifier,
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "[?]",
+                    color = palette.textMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    fontWeight = FontWeight.Bold,
                 )
             }
         }
@@ -102,22 +298,62 @@ fun RetroDock(
 private fun DockButton(
     slot: DockSlot,
     app: AppInfo?,
+    isDropTarget: Boolean,
+    isDragging: Boolean,
+    dockCoordinates: State<LayoutCoordinates?>,
     onClick: () -> Unit,
+    onDragStart: (Offset) -> Unit,
+    onDrag: (Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+    onPositioned: (LayoutCoordinates) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalRetroPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
+    val buttonCoordinates = remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDrag by rememberUpdatedState(onDrag)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+    val currentOnDragCancel by rememberUpdatedState(onDragCancel)
     val label = when (slot) {
         is DockSlot.Builtin -> slot.action.label
         is DockSlot.Pinned -> slot.label
     }
+    val sunken = pressed || isDropTarget
 
     Column(
         modifier = modifier
             .height(50.dp)
+            .graphicsLayer { alpha = if (isDragging) 0.25f else 1f }
+            .onGloballyPositioned {
+                buttonCoordinates.value = it
+                onPositioned(it)
+            }
+            .pointerInput(slot) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { localPosition ->
+                        val button = buttonCoordinates.value
+                        val dock = dockCoordinates.value
+                        if (button != null && dock != null && button.isAttached && dock.isAttached) {
+                            currentOnDragStart(dock.localPositionOf(button, localPosition))
+                        }
+                    },
+                    onDrag = { change, _ ->
+                        val button = buttonCoordinates.value
+                        val dock = dockCoordinates.value
+                        if (button != null && dock != null && button.isAttached && dock.isAttached) {
+                            currentOnDrag(dock.localPositionOf(button, change.position))
+                        }
+                        change.consume()
+                    },
+                    onDragEnd = { currentOnDragEnd() },
+                    onDragCancel = { currentOnDragCancel() },
+                )
+            }
             .then(
-                if (pressed) {
+                if (sunken) {
                     Modifier.retroBevel(
                         backgroundColor = palette.window,
                         inset = true,
@@ -136,34 +372,11 @@ private fun DockButton(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        when (slot) {
-            is DockSlot.Builtin -> DockGlyph(
-                action = slot.action,
-                color = palette.textPrimary,
-                modifier = Modifier.size(26.dp),
-            )
-
-            is DockSlot.Pinned -> if (app != null) {
-                PixelIcon(
-                    bitmap = app.icon,
-                    modifier = Modifier.size(26.dp),
-                )
-            } else {
-                Box(
-                    modifier = Modifier.size(26.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "[?]",
-                        color = palette.textMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 10.sp,
-                        lineHeight = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-        }
+        DockSlotIcon(
+            slot = slot,
+            app = app,
+            modifier = Modifier.size(26.dp),
+        )
         Spacer(Modifier.height(3.dp))
         Text(
             text = label,

@@ -1,10 +1,14 @@
 package com.shizuka.launcher.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -35,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -44,6 +49,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -52,6 +58,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -64,8 +71,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import com.shizuka.launcher.data.AppInfo
+import com.shizuka.launcher.data.ClockFormatter
 import com.shizuka.launcher.data.DockSlot
+import com.shizuka.launcher.data.DockSlots
 import com.shizuka.launcher.data.LauncherSettings
 import com.shizuka.launcher.data.LauncherState
 import com.shizuka.launcher.ui.theme.LocalRetroPalette
@@ -74,6 +84,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
@@ -88,12 +99,15 @@ private val GRID_V_PADDING = 8.dp
 private val GRID_MAX_CELL_HEIGHT = 118.dp
 private val DRAG_EDGE_ZONE = 44.dp
 private const val PAGE_FLIP_DELAY_MS = 420L
+private const val REORDER_ANIM_MS = 240
+private val SWIPE_SEARCH_DISTANCE = 56.dp
 
 private data class DragState(
     val app: AppInfo,
     val originIndex: Int,
     val pointer: Offset,
     val targetIndex: Int?,
+    val dockTargetIndex: Int? = null,
 )
 
 /**
@@ -116,6 +130,11 @@ fun LauncherScreen(
     onLaunchApp: (AppInfo) -> Unit,
     onReorderApps: (List<String>) -> Unit,
     onDockSlotClick: (DockSlot) -> Unit,
+    onPinToDock: (Int, AppInfo) -> Unit = { _, _ -> },
+    onReorderDock: (Int, Int) -> Unit = { _, _ -> },
+    onRemoveDockSlot: (Int) -> Unit = {},
+    onOpenSearch: () -> Unit = {},
+    onSleep: () -> Unit = {},
     onPageChanged: (Int) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenShade: (() -> Unit)?,
@@ -127,14 +146,38 @@ fun LauncherScreen(
     val haptic = LocalHapticFeedback.current
     val rootCoordinates = remember { mutableStateOf<LayoutCoordinates?>(null) }
     val pagerCoordinates = remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val dockSlotCoordinates = remember { arrayOfNulls<LayoutCoordinates>(DockSlots.SLOT_COUNT) }
     var dragState by remember { mutableStateOf<DragState?>(null) }
+
+    // Remember the previous visible-app order so a reorder can animate tiles from
+    // their old cells to their new cells (240 ms translation + slight scale).
+    val appKeys = remember(apps) { apps.map { it.key } }
+    var previousKeys by remember { mutableStateOf(appKeys) }
+    var reorderMoves by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var reorderGeneration by remember { mutableIntStateOf(0) }
+    LaunchedEffect(appKeys) {
+        if (previousKeys != appKeys) {
+            if (settings.animations) {
+                val oldIndex = previousKeys.withIndex().associate { (index, key) -> key to index }
+                val moves = LinkedHashMap<String, Int>()
+                appKeys.forEachIndexed { newIndex, key ->
+                    val old = oldIndex[key]
+                    if (old != null && old != newIndex) moves[key] = old
+                }
+                reorderMoves = moves
+            } else {
+                reorderMoves = emptyMap()
+            }
+            reorderGeneration++
+        }
+        previousKeys = appKeys
+    }
 
     val horizontalPaddingPx = with(density) { GRID_H_PADDING.toPx() }
     val verticalPaddingPx = with(density) { GRID_V_PADDING.toPx() }
     val maxCellHeightPx = with(density) { GRID_MAX_CELL_HEIGHT.toPx() }
     val edgeZonePx = with(density) { DRAG_EDGE_ZONE.toPx() }
 
-    val allApps = (state as? LauncherState.Ready)?.apps.orEmpty()
     val pages = remember(apps, pagerState.pageCount, settings.perPage) {
         val count = pagerState.pageCount
         List(count) { page ->
@@ -151,6 +194,9 @@ fun LauncherScreen(
     // While a drag/fling/animation is running the flow emits null, so PAGE_CHANGED
     // always describes a page the pager has actually come to rest on.
     val latestOnPageChanged by rememberUpdatedState(onPageChanged)
+    val latestOnSleep by rememberUpdatedState(onSleep)
+    val latestOnOpenSearch by rememberUpdatedState(onOpenSearch)
+    val latestOnOpenShade by rememberUpdatedState(onOpenShade)
     LaunchedEffect(pagerState) {
         snapshotFlow {
             if (pagerState.isScrollInProgress) null else pagerState.currentPage
@@ -162,10 +208,10 @@ fun LauncherScreen(
 
     val coroutineScope = rememberCoroutineScope()
 
-    fun targetIndexAt(pointer: Offset): Int? {
+    fun gridIndexAt(pointer: Offset, page: Int): Int? {
         val root = rootCoordinates.value ?: return null
         val pager = pagerCoordinates.value ?: return null
-        if (!root.isAttached || !pager.isAttached || apps.isEmpty()) return null
+        if (!root.isAttached || !pager.isAttached) return null
         val origin = root.localPositionOf(pager, Offset.Zero)
         val localX = pointer.x - origin.x
         val localY = pointer.y - origin.y
@@ -191,10 +237,37 @@ fun LauncherScreen(
         val row = floor((localY - verticalPaddingPx) / cellHeight)
             .toInt()
             .coerceIn(0, rows - 1)
+        return page * settings.perPage + row * columns + column
+    }
+
+    fun targetIndexAt(pointer: Offset): Int? {
+        if (apps.isEmpty()) return null
         // Use targetPage so a drop made while an edge-flip animation is still running
         // lands on the page the pager is settling to, not the one it is leaving.
-        val globalIndex = pagerState.targetPage * settings.perPage + row * columns + column
-        return globalIndex.coerceIn(0, apps.lastIndex)
+        return gridIndexAt(pointer, pagerState.targetPage)?.coerceIn(0, apps.lastIndex)
+    }
+
+    fun appAtPointer(pointer: Offset): AppInfo? {
+        val index = gridIndexAt(pointer, pagerState.currentPage) ?: return null
+        return apps.getOrNull(index)
+    }
+
+    // Updated on every recomposition so the stable pointerInput blocks below never
+    // evaluate a stale apps/settings snapshot or a stale callback lambda.
+    val latestDoubleTapHandler by rememberUpdatedState<(Offset) -> Unit> { offset ->
+        if (appAtPointer(offset) == null) latestOnSleep()
+    }
+
+    fun dockTargetAt(pointer: Offset): Int? {
+        val root = rootCoordinates.value ?: return null
+        if (!root.isAttached) return null
+        for (index in 0 until DockSlots.SLOT_COUNT) {
+            val coords = dockSlotCoordinates[index] ?: continue
+            if (!coords.isAttached) continue
+            val bounds = root.localBoundingBoxOf(coords, clipBounds = false)
+            if (bounds.contains(pointer)) return index
+        }
+        return null
     }
 
     fun startDrag(app: AppInfo, pointer: Offset) {
@@ -207,14 +280,21 @@ fun LauncherScreen(
             originIndex = originIndex,
             pointer = pointer,
             targetIndex = targetIndexAt(pointer),
+            dockTargetIndex = dockTargetAt(pointer),
         )
     }
 
     fun updateDrag(pointer: Offset) {
         val current = dragState ?: return
+        val newTarget = targetIndexAt(pointer)
+        val newDockTarget = dockTargetAt(pointer)
+        if (newTarget != current.targetIndex || newDockTarget != current.dockTargetIndex) {
+            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+        }
         dragState = current.copy(
             pointer = pointer,
-            targetIndex = targetIndexAt(pointer),
+            targetIndex = newTarget,
+            dockTargetIndex = newDockTarget,
         )
     }
 
@@ -222,12 +302,19 @@ fun LauncherScreen(
         val current = dragState ?: return
         dragState = null
         if (!commit) return
+        val dockTarget = dockTargetAt(current.pointer) ?: current.dockTargetIndex
+        if (dockTarget != null) {
+            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+            onPinToDock(dockTarget, current.app)
+            return
+        }
         val target = targetIndexAt(current.pointer) ?: current.targetIndex ?: return
         val list = apps.toMutableList()
         val fromIndex = list.indexOfFirst { it.key == current.app.key }
         if (fromIndex < 0 || target == fromIndex) return
         val moved = list.removeAt(fromIndex)
         list.add(target.coerceIn(0, list.size), moved)
+        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
         onReorderApps(list.map { it.key })
     }
 
@@ -286,28 +373,105 @@ fun LauncherScreen(
     LaunchedEffect(pagerState.targetPage, currentDrag != null) {
         val current = dragState ?: return@LaunchedEffect
         val target = targetIndexAt(current.pointer)
-        if (target != current.targetIndex) {
-            dragState = current.copy(targetIndex = target)
+        val dockTarget = dockTargetAt(current.pointer)
+        if (target != current.targetIndex || dockTarget != current.dockTargetIndex) {
+            dragState = current.copy(targetIndex = target, dockTargetIndex = dockTarget)
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.statusBars),
-    ) {
+    Box(modifier = modifier.fillMaxSize()) {
+        // Translucent wallpaper dim layer (0..80 %): the root itself stays transparent
+        // so the live wallpaper remains visible behind it.
+        val dimAlpha = settings.wallpaperDim.coerceIn(0, 80) / 100f
+        if (dimAlpha > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = dimAlpha))
+            )
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .onGloballyPositioned { rootCoordinates.value = it },
+                .windowInsetsPadding(WindowInsets.statusBars),
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .onGloballyPositioned { pagerCoordinates.value = it },
-                ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { rootCoordinates.value = it },
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (settings.showClockWidget) {
+                        ClockWidget(onDoubleTap = onSleep, onOpenShade = onOpenShade)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .testTag("desktop_pager")
+                            .onGloballyPositioned { pagerCoordinates.value = it }
+                            .pointerInput(settings.doubleTapSleep) {
+                                if (settings.doubleTapSleep) {
+                                    detectTapGestures(
+                                        onDoubleTap = { offset ->
+                                            // Only empty cells (and padding) turn the screen off;
+                                            // occupied cells belong to the app tile.
+                                            latestDoubleTapHandler(offset)
+                                        },
+                                    )
+                                }
+                            }
+                            .pointerInput(Unit) {
+                                val searchDistancePx = SWIPE_SEARCH_DISTANCE.toPx()
+                                val shadeDistancePx = 24.dp.toPx()
+                                val shadeStripPx = 28.dp.toPx()
+                                var draggedUp = 0f
+                                var draggedDown = 0f
+                                var openedSearch = false
+                                var openedShade = false
+                                var fromShadeStrip = false
+                                detectVerticalDragGestures(
+                                    onDragStart = { startOffset ->
+                                        draggedUp = 0f
+                                        draggedDown = 0f
+                                        openedSearch = false
+                                        openedShade = false
+                                        fromShadeStrip = startOffset.y <= shadeStripPx
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        if (dragState == null) {
+                                            if (!openedSearch && dragAmount < 0f) {
+                                                draggedUp += dragAmount
+                                                if (draggedUp <= -searchDistancePx) {
+                                                    openedSearch = true
+                                                    latestOnOpenSearch()
+                                                }
+                                            } else if (!openedShade && dragAmount > 0f && fromShadeStrip) {
+                                                draggedDown += dragAmount
+                                                if (draggedDown >= shadeDistancePx) {
+                                                    openedShade = true
+                                                    latestOnOpenShade?.invoke()
+                                                }
+                                            }
+                                            change.consume()
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        draggedUp = 0f
+                                        draggedDown = 0f
+                                        openedSearch = false
+                                        openedShade = false
+                                    },
+                                    onDragCancel = {
+                                        draggedUp = 0f
+                                        draggedDown = 0f
+                                        openedSearch = false
+                                        openedShade = false
+                                    },
+                                )
+                            },
+                    ) {
                     when (state) {
                         LauncherState.Loading -> StatePanel(
                             title = "[ ЗАГРУЗКА... ]",
@@ -347,7 +511,9 @@ fun LauncherScreen(
                             ) { page ->
                                 AppGridPage(
                                     apps = pages.getOrElse(page) { emptyList() },
+                                    pageIndex = page,
                                     pageStartIndex = page * settings.perPage,
+                                    perPage = settings.perPage,
                                     columns = settings.gridColumns,
                                     rows = settings.gridRows,
                                     iconSize = settings.iconSizeDp.dp,
@@ -355,6 +521,9 @@ fun LauncherScreen(
                                     rootCoordinates = rootCoordinates,
                                     dragOriginIndex = currentDrag?.originIndex,
                                     dragTargetIndex = currentDrag?.targetIndex,
+                                    reorderMoves = reorderMoves,
+                                    reorderGeneration = reorderGeneration,
+                                    animations = settings.animations,
                                     onLaunchApp = onLaunchApp,
                                     onDragStart = ::startDrag,
                                     onDrag = ::updateDrag,
@@ -405,6 +574,7 @@ fun LauncherScreen(
                     },
                     onOpenSettings = onOpenSettings,
                     onOpenShade = onOpenShade,
+                    onOpenSearch = onOpenSearch,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 2.dp, bottom = 2.dp),
@@ -412,8 +582,14 @@ fun LauncherScreen(
 
                 RetroDock(
                     slots = settings.dockSlots,
-                    apps = allApps,
+                    apps = apps,
                     onSlotClick = onDockSlotClick,
+                    dropTargetIndex = currentDrag?.dockTargetIndex,
+                    onReorderDock = onReorderDock,
+                    onRemoveDockSlot = onRemoveDockSlot,
+                    onSlotCoordinates = { index, coords ->
+                        dockSlotCoordinates[index] = coords
+                    },
                 )
             }
 
@@ -449,14 +625,42 @@ fun LauncherScreen(
             }
         }
 
-        // Swipe down in the narrow strip right under the taskbar to pull the shade.
-        if (onOpenShade != null) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .height(28.dp)
-                    .pointerInput(onOpenShade) {
+        }
+    }
+}
+
+/**
+ * Compact retro clock/date widget shown above the desktop grid. Double-tap turns the
+ * screen off (when root commands and double-tap sleep are enabled).
+ */
+@Composable
+private fun ClockWidget(
+    onDoubleTap: () -> Unit,
+    onOpenShade: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalRetroPalette.current
+    val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
+    val currentOnOpenShade by rememberUpdatedState(onOpenShade)
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+    val locale = remember { Locale.getDefault() }
+    Row(
+        modifier = modifier
+            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 2.dp)
+            .fillMaxWidth()
+            .testTag("clock_widget")
+            .pointerInput(Unit) {
+                detectTapGestures(onDoubleTap = { currentOnDoubleTap() })
+            }
+            .then(
+                if (onOpenShade != null) {
+                    Modifier.pointerInput(Unit) {
                         var dragged = 0f
                         var opened = false
                         detectVerticalDragGestures(
@@ -469,13 +673,56 @@ fun LauncherScreen(
                                     dragged += dragAmount
                                     if (dragged >= 24.dp.toPx()) {
                                         opened = true
-                                        onOpenShade()
+                                        currentOnOpenShade?.invoke()
                                     }
                                 }
                                 change.consume()
                             },
                         )
-                    },
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .retroBevel(backgroundColor = palette.panel)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = ClockFormatter.time(now, locale),
+            color = palette.textPrimary,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 20.sp,
+            lineHeight = 22.sp,
+            fontWeight = FontWeight.Bold,
+            style = TextStyle(
+                shadow = Shadow(
+                    color = palette.textShadow,
+                    offset = Offset(1.5f, 1.5f),
+                    blurRadius = 0f,
+                )
+            ),
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = ClockFormatter.date(now, locale),
+                color = palette.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 9.sp,
+                lineHeight = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "SHIZUKA // DESKTOP CLOCK",
+                color = palette.textMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 7.sp,
+                lineHeight = 9.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -529,7 +776,9 @@ private fun StatePanel(
 @Composable
 private fun AppGridPage(
     apps: List<AppInfo>,
+    pageIndex: Int,
     pageStartIndex: Int,
+    perPage: Int,
     columns: Int,
     rows: Int,
     iconSize: Dp,
@@ -537,6 +786,9 @@ private fun AppGridPage(
     rootCoordinates: State<LayoutCoordinates?>,
     dragOriginIndex: Int?,
     dragTargetIndex: Int?,
+    reorderMoves: Map<String, Int>,
+    reorderGeneration: Int,
+    animations: Boolean,
     onLaunchApp: (AppInfo) -> Unit,
     onDragStart: (AppInfo, Offset) -> Unit,
     onDrag: (Offset) -> Unit,
@@ -545,6 +797,7 @@ private fun AppGridPage(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalRetroPalette.current
+    val density = LocalDensity.current
     BoxWithConstraints(modifier = modifier) {
         val horizontalPadding = GRID_H_PADDING
         val verticalPadding = GRID_V_PADDING
@@ -552,6 +805,11 @@ private fun AppGridPage(
             .coerceAtMost(GRID_MAX_CELL_HEIGHT)
         val maxIconWidth = ((maxWidth - horizontalPadding - horizontalPadding) / columns) - 6.dp
         val fittedIconSize = minOf(iconSize, maxIconWidth).coerceAtLeast(32.dp)
+        val cellWidthPx = with(density) {
+            ((maxWidth - horizontalPadding - horizontalPadding) / columns).toPx()
+        }
+        val cellHeightPx = with(density) { cellHeight.toPx() }
+        val pageWidthPx = with(density) { maxWidth.toPx() }
 
         Column(
             modifier = Modifier
@@ -589,6 +847,40 @@ private fun AppGridPage(
                                 )
                             }
                             if (app != null) {
+                                val moveFrom = reorderMoves[app.key]
+                                val isMoving = animations &&
+                                    moveFrom != null &&
+                                    moveFrom != globalIndex
+                                val progress = remember(app.key, reorderGeneration) {
+                                    Animatable(if (isMoving) 1f else 0f)
+                                }
+                                LaunchedEffect(app.key, reorderGeneration) {
+                                    if (progress.value > 0f) {
+                                        progress.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = tween(
+                                                durationMillis = REORDER_ANIM_MS,
+                                                easing = FastOutSlowInEasing,
+                                            ),
+                                        )
+                                    }
+                                }
+                                val fromIndex = moveFrom ?: globalIndex
+                                val fromPage = fromIndex / perPage
+                                val fromWithin = fromIndex % perPage
+                                val fromRow = fromWithin / columns
+                                val fromCol = fromWithin % columns
+                                val moveDx = if (isMoving) {
+                                    (fromCol - column) * cellWidthPx +
+                                        (fromPage - pageIndex) * pageWidthPx
+                                } else {
+                                    0f
+                                }
+                                val moveDy = if (isMoving) {
+                                    (fromRow - row) * cellHeightPx
+                                } else {
+                                    0f
+                                }
                                 AppTile(
                                     app = app,
                                     iconSize = fittedIconSize,
@@ -601,7 +893,15 @@ private fun AppGridPage(
                                     onDragCancel = onDragCancel,
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .testTag("app_tile_${app.key}")
+                                        .zIndex(if (isMoving) 1f else 0f)
                                         .graphicsLayer {
+                                            val p = progress.value
+                                            translationX = moveDx * p
+                                            translationY = moveDy * p
+                                            val scale = 1f - 0.08f * p
+                                            scaleX = scale
+                                            scaleY = scale
                                             alpha = if (isDragOrigin) 0.25f else 1f
                                         },
                                 )
@@ -730,13 +1030,15 @@ fun PageIndicator(
     onPageSelected: (Int) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenShade: (() -> Unit)?,
+    onOpenSearch: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalRetroPalette.current
+    val currentOnOpenShade by rememberUpdatedState(onOpenShade)
     Row(
         modifier = modifier.then(
             if (onOpenShade != null) {
-                Modifier.pointerInput(onOpenShade) {
+                Modifier.pointerInput(Unit) {
                     var dragged = 0f
                     var opened = false
                     detectVerticalDragGestures(
@@ -749,7 +1051,7 @@ fun PageIndicator(
                                 dragged += dragAmount
                                 if (dragged >= 28.dp.toPx()) {
                                     opened = true
-                                    onOpenShade()
+                                    currentOnOpenShade?.invoke()
                                 }
                             }
                             change.consume()
@@ -792,6 +1094,25 @@ fun PageIndicator(
                         )
                 )
             }
+        }
+        if (onOpenSearch != null) {
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "[ ПОИСК ]",
+                modifier = Modifier
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onOpenSearch,
+                    )
+                    .padding(horizontal = 2.dp, vertical = 6.dp),
+                color = palette.textPrimary,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 9.sp,
+                lineHeight = 12.sp,
+                fontWeight = FontWeight.Bold,
+            )
         }
     }
 }

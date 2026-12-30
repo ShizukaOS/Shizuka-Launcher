@@ -131,6 +131,14 @@ class GlyphSheetTest {
             "org.mozilla.firefox" to RetroGlyph.FIREFOX,
             "ru.ozon.app.android" to RetroGlyph.STORE,
             "ru.zdevs.zarchiver" to RetroGlyph.ARCHIVE,
+            "com.discord" to RetroGlyph.DISCORD,
+            "tv.twitch.android.app" to RetroGlyph.TWITCH,
+            "org.thoughtcrime.securesms" to RetroGlyph.SIGNAL,
+            "com.reddit.frontpage" to RetroGlyph.REDDIT,
+            "com.snapchat.android" to RetroGlyph.SNAPCHAT,
+            "com.linkedin.android" to RetroGlyph.LINKEDIN,
+            "com.valvesoftware.android.steam.community" to RetroGlyph.STEAM,
+            "com.notion.id" to RetroGlyph.NOTION,
         )
         for ((pkg, glyph) in expected) {
             assertEquals("package $pkg", glyph, RetroGlyphLibrary.matchRetroGlyph(pkg, null))
@@ -140,5 +148,21 @@ class GlyphSheetTest {
         assertEquals(RetroGlyph.TELEGRAM, RetroGlyphLibrary.matchRetroGlyph("com.unknown.im", "Telegram"))
         assertEquals(RetroGlyph.MUSIC, RetroGlyphLibrary.matchRetroGlyph("com.google.android.apps.youtube.music", "YouTube Music"))
         assertEquals(RetroGlyph.TERMINAL, RetroGlyphLibrary.matchRetroGlyph("com.example.x", "Терминал"))
+
+        // New social/work glyphs also match by localized label.
+        assertEquals(RetroGlyph.DISCORD, RetroGlyphLibrary.matchRetroGlyph("com.example.chat", "Discord"))
+        assertEquals(RetroGlyph.TWITCH, RetroGlyphLibrary.matchRetroGlyph("com.example.live", "Твич"))
+        assertEquals(RetroGlyph.SIGNAL, RetroGlyphLibrary.matchRetroGlyph("com.example.msg", "Signal"))
+        assertEquals(RetroGlyph.REDDIT, RetroGlyphLibrary.matchRetroGlyph("com.example.forum", "Reddit"))
+        assertEquals(RetroGlyph.SNAPCHAT, RetroGlyphLibrary.matchRetroGlyph("com.example.snap", "Snapchat"))
+        assertEquals(RetroGlyph.LINKEDIN, RetroGlyphLibrary.matchRetroGlyph("com.example.jobs", "LinkedIn"))
+        assertEquals(RetroGlyph.STEAM, RetroGlyphLibrary.matchRetroGlyph("com.example.games", "Steam"))
+        assertEquals(RetroGlyph.NOTION, RetroGlyphLibrary.matchRetroGlyph("com.example.work", "Notion"))
+        assertEquals(5, RetroGlyphLibrary.VERSION)
+        val newGlyphs = setOf(
+            RetroGlyph.DISCORD, RetroGlyph.TWITCH, RetroGlyph.SIGNAL, RetroGlyph.REDDIT,
+            RetroGlyph.SNAPCHAT, RetroGlyph.LINKEDIN, RetroGlyph.STEAM, RetroGlyph.NOTION,
+        )
+        assertTrue(RetroGlyph.entries.containsAll(newGlyphs))
     }
 }

@@ -1,5 +1,6 @@
 package com.shizuka.launcher.system
 
+import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -15,6 +16,10 @@ data class ShadeNotification(
     val text: String,
     val postedAt: Long,
     val isOngoing: Boolean,
+    val icon: ImageBitmap? = null,
+    /** Titles of the notification actions, in the same order as the service actions. */
+    val actions: List<String> = emptyList(),
+    val hasContentIntent: Boolean = false,
 )
 
 /**
@@ -32,6 +37,12 @@ object ShadeRepository {
     private val _dismissRequests = MutableSharedFlow<String>(extraBufferCapacity = 64)
     val dismissRequests: SharedFlow<String> = _dismissRequests.asSharedFlow()
 
+    private val _openRequests = MutableSharedFlow<String>(extraBufferCapacity = 64)
+    val openRequests: SharedFlow<String> = _openRequests.asSharedFlow()
+
+    private val _actionRequests = MutableSharedFlow<Pair<String, Int>>(extraBufferCapacity = 64)
+    val actionRequests: SharedFlow<Pair<String, Int>> = _actionRequests.asSharedFlow()
+
     fun setConnected(connected: Boolean) {
         _connected.value = connected
     }
@@ -46,6 +57,16 @@ object ShadeRepository {
 
     fun requestDismissAll() {
         _notifications.value.forEach { _dismissRequests.tryEmit(it.key) }
+    }
+
+    /** Opens the notification's content intent (the service resolves it by key). */
+    fun requestOpen(key: String) {
+        _openRequests.tryEmit(key)
+    }
+
+    /** Fires the notification action at [actionIndex] (the service resolves it by key). */
+    fun requestAction(key: String, actionIndex: Int) {
+        _actionRequests.tryEmit(key to actionIndex)
     }
 
     fun clear() {

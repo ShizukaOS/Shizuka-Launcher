@@ -50,8 +50,29 @@ dependencies {
     implementation(libs.androidx.compose.material3)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 
     testImplementation(libs.junit)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    // ui-test-junit4 1.11.2 asks for coroutines-test 1.9.0, whose jar is not in the
+    // offline cache; 1.11.0 is cached alongside its core/android siblings.
+    androidTestImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
+}
+
+// The Compose UI test APK brings coroutines-test 1.11.0, while Compose pulls
+// coroutines-core 1.9.0. Both share the base APK classloader on device, so keep
+// the whole coroutines family on one cached version.
+configurations.configureEach {
+    resolutionStrategy {
+        force(
+            "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0",
+            "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.11.0",
+            "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0",
+            "org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0",
+            "org.jetbrains.kotlinx:kotlinx-coroutines-test-jvm:1.11.0",
+        )
+    }
 }

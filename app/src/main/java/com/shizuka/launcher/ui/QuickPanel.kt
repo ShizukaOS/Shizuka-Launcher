@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -24,9 +25,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -36,6 +41,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shizuka.launcher.system.QuickAction
 import com.shizuka.launcher.system.QuickState
+import com.shizuka.launcher.system.ShadeGroup
+import com.shizuka.launcher.system.ShadeGrouping
 import com.shizuka.launcher.system.ShadeNotification
 import com.shizuka.launcher.system.ShadeRepository
 import com.shizuka.launcher.ui.theme.LocalRetroPalette
@@ -47,6 +54,9 @@ import java.util.Locale
 /**
  * Pull-down Quick Panel / notification shade. It is drawn below the status bar inset
  * so the external SystemUI taskbar stays visible and tappable.
+ *
+ * Notifications are grouped by package ([ShadeGrouping]); each card shows the app icon,
+ * opens the notification content on tap and offers inline action buttons.
  */
 @Composable
 fun QuickPanel(
@@ -61,6 +71,8 @@ fun QuickPanel(
     val palette = LocalRetroPalette.current
     val notifications by ShadeRepository.notifications.collectAsState()
     val connected by ShadeRepository.connected.collectAsState()
+    val groups = remember(notifications) { ShadeGrouping.group(notifications) }
+    var collapsedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
     val panelInteraction = remember { MutableInteractionSource() }
 
     Box(
@@ -165,7 +177,11 @@ fun QuickPanel(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "УВЕДОМЛЕНИЯ (${notifications.size})",
+                        text = if (groups.isEmpty()) {
+                            "УВЕДОМЛЕНИЯ (0)"
+                        } else {
+                            "УВЕДОМЛЕНИЯ (${notifications.size}) // ГРУПП: ${groups.size}"
+                        },
                         modifier = Modifier.weight(1f),
                         color = palette.textPrimary,
                         fontFamily = FontFamily.Monospace,
@@ -253,19 +269,27 @@ fun QuickPanel(
                             .padding(2.dp),
                     ) {
                         itemsIndexed(
-                            items = notifications,
-                            key = { _, notification -> notification.key },
-                        ) { index, notification ->
-                            if (index > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 8.dp)
-                                        .height(1.dp)
-                                        .background(palette.border.copy(alpha = 0.45f)),
-                                )
-                            }
-                            NotificationRow(notification = notification)
+                            items = groups,
+                            key = { _, group -> group.packageName },
+                        ) { index, group ->
+                            NotificationGroup(
+                                group = group,
+                                collapsed = group.packageName in collapsedPackages,
+                                showDivider = index > 0,
+                                onToggleCollapsed = {
+                                    collapsedPackages = if (group.packageName in collapsedPackages) {
+                                        collapsedPackages - group.packageName
+                                    } else {
+                                        collapsedPackages + group.packageName
+                                    }
+                                },
+                                onDismissGroup = {
+                                    group.notifications.forEach { notification ->
+                                        ShadeRepository.requestDismiss(notification.key)
+                                    }
+                                },
+                                onOpen = onClose,
+                            )
                         }
                     }
                 }
@@ -317,28 +341,192 @@ private fun QuickToggleButton(
 }
 
 @Composable
-private fun NotificationRow(notification: ShadeNotification) {
+private fun NotificationGroup(
+    group: ShadeGroup,
+    collapsed: Boolean,
+    showDivider: Boolean,
+    onToggleCollapsed: () -> Unit,
+    onDismissGroup: () -> Unit,
+    onOpen: () -> Unit,
+) {
+    val palette = LocalRetroPalette.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (showDivider) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp)
+                    .height(1.dp)
+                    .background(palette.border.copy(alpha = 0.45f)),
+            )
+        }
+        if (group.notifications.size == 1) {
+            NotificationCard(
+                notification = group.notifications.first(),
+                showAppHeader = true,
+                onOpen = onOpen,
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onToggleCollapsed,
+                    )
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                NotificationIcon(
+                    icon = group.icon,
+                    fallbackLabel = group.appLabel,
+                    size = 18,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "${group.appLabel.uppercase(Locale.getDefault())} (${group.notifications.size})",
+                    modifier = Modifier.weight(1f),
+                    color = palette.textPrimary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (collapsed) "[ РАЗВЕРНУТЬ ]" else "[ СВЕРНУТЬ ]",
+                    color = palette.textMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 8.sp,
+                    lineHeight = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "[x]",
+                    modifier = Modifier
+                        .testTag("shade_dismiss_group")
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Button,
+                            onClick = onDismissGroup,
+                        )
+                        .padding(start = 8.dp, top = 2.dp, bottom = 2.dp),
+                    color = palette.textPrimary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            if (!collapsed) {
+                group.notifications.forEach { notification ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp)
+                            .height(1.dp)
+                            .background(palette.border.copy(alpha = 0.25f)),
+                    )
+                    NotificationCard(
+                        notification = notification,
+                        showAppHeader = false,
+                        onOpen = onOpen,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationIcon(
+    icon: ImageBitmap?,
+    fallbackLabel: String,
+    size: Int,
+) {
+    val palette = LocalRetroPalette.current
+    if (icon != null) {
+        PixelIcon(
+            bitmap = icon,
+            modifier = Modifier.size(size.dp),
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(size.dp)
+                .retroBevel(backgroundColor = palette.window),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = fallbackLabel.take(1).uppercase(Locale.getDefault()).ifEmpty { "?" },
+                color = palette.textPrimary,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 9.sp,
+                lineHeight = 10.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun NotificationCard(
+    notification: ShadeNotification,
+    showAppHeader: Boolean,
+    onOpen: () -> Unit,
+) {
     val palette = LocalRetroPalette.current
     val time = remember(notification.postedAt) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(notification.postedAt))
     }
+    val openable = notification.hasContentIntent
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .testTag("shade_notification_${notification.key}")
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                enabled = openable,
+                role = Role.Button,
+                onClick = {
+                    ShadeRepository.requestOpen(notification.key)
+                    onOpen()
+                },
+            )
+            .padding(
+                start = if (showAppHeader) 8.dp else 18.dp,
+                end = 8.dp,
+                top = 6.dp,
+                bottom = 6.dp,
+            ),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = notification.appLabel.uppercase(Locale.getDefault()),
-                modifier = Modifier.weight(1f),
-                color = palette.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 9.sp,
-                lineHeight = 12.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (showAppHeader) {
+                NotificationIcon(
+                    icon = notification.icon,
+                    fallbackLabel = notification.appLabel,
+                    size = 18,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = notification.appLabel.uppercase(Locale.getDefault()),
+                    modifier = Modifier.weight(1f),
+                    color = palette.textMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.sp,
+                    lineHeight = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
             Spacer(Modifier.width(6.dp))
             Text(
                 text = time,
@@ -350,6 +538,7 @@ private fun NotificationRow(notification: ShadeNotification) {
             Text(
                 text = "[x]",
                 modifier = Modifier
+                    .testTag("shade_dismiss_${notification.key}")
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -385,9 +574,30 @@ private fun NotificationRow(notification: ShadeNotification) {
                 fontFamily = FontFamily.Monospace,
                 fontSize = 10.sp,
                 lineHeight = 13.sp,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        if (notification.actions.isNotEmpty()) {
+            Spacer(Modifier.height(5.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                notification.actions.forEachIndexed { actionIndex, action ->
+                    RetroButton(
+                        text = action.uppercase(Locale.getDefault()),
+                        onClick = {
+                            ShadeRepository.requestAction(notification.key, actionIndex)
+                            onOpen()
+                        },
+                        modifier = Modifier.weight(1f),
+                        fontSize = 8.sp,
+                        horizontalPadding = 3,
+                        verticalPadding = 5,
+                    )
+                }
+            }
         }
     }
 }

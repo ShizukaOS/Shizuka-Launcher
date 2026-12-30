@@ -1,8 +1,12 @@
 package com.shizuka.launcher.data
 
+import com.shizuka.launcher.data.Json.arr
+import com.shizuka.launcher.data.Json.asObject
+import com.shizuka.launcher.data.Json.bool
+import com.shizuka.launcher.data.Json.int
+import com.shizuka.launcher.data.Json.obj
+import com.shizuka.launcher.data.Json.string
 import com.shizuka.launcher.ui.DockAction
-import org.json.JSONArray
-import org.json.JSONObject
 
 /** Colour palettes available in Shizuka Control Panels. */
 enum class PaletteId(val title: String) {
@@ -48,6 +52,45 @@ object DockSlots {
         DockSlot.Builtin(DockAction.SETTINGS),
     )
     const val SLOT_COUNT = 5
+
+    /** Pads a short list with defaults and truncates anything beyond five slots. */
+    fun normalized(slots: List<DockSlot>): List<DockSlot> {
+        val result = ArrayList<DockSlot>(SLOT_COUNT)
+        for (index in 0 until SLOT_COUNT) {
+            result += slots.getOrNull(index) ?: DEFAULT[index]
+        }
+        return result
+    }
+
+    /** Replaces slot [index], keeping exactly [SLOT_COUNT] slots. */
+    fun replace(slots: List<DockSlot>, index: Int, slot: DockSlot): List<DockSlot> {
+        if (index !in 0 until SLOT_COUNT) return normalized(slots)
+        val result = normalized(slots).toMutableList()
+        result[index] = slot
+        return result
+    }
+
+    /** Moves the slot at [from] to position [to], shifting the slots in between. */
+    fun move(slots: List<DockSlot>, from: Int, to: Int): List<DockSlot> {
+        if (from !in 0 until SLOT_COUNT || to !in 0 until SLOT_COUNT || from == to) {
+            return normalized(slots)
+        }
+        val result = normalized(slots).toMutableList()
+        val moved = result.removeAt(from)
+        result.add(to, moved)
+        return result
+    }
+
+    /**
+     * Removes a pinned app from slot [index], restoring the built-in action that
+     * originally lived in that slot. Built-in slots are left untouched.
+     */
+    fun removePinned(slots: List<DockSlot>, index: Int): List<DockSlot> {
+        if (index !in 0 until SLOT_COUNT) return normalized(slots)
+        val current = normalized(slots)
+        if (current[index] !is DockSlot.Pinned) return current
+        return replace(current, index, DEFAULT[index])
+    }
 }
 
 data class LauncherSettings(
@@ -66,6 +109,12 @@ data class LauncherSettings(
     val shadeEnabled: Boolean = true,
     val rootCommandsEnabled: Boolean = false,
     val launchCounts: Map<String, Int> = emptyMap(),
+    /** Wallpaper dimming in percent (0..80). */
+    val wallpaperDim: Int = 0,
+    /** Desktop clock/date widget visibility. */
+    val showClockWidget: Boolean = true,
+    /** Double-tap on an empty desktop cell turns the screen off (requires root commands). */
+    val doubleTapSleep: Boolean = true,
 ) {
     val perPage: Int get() = gridColumns * gridRows
 }
@@ -74,141 +123,140 @@ data class LauncherSettings(
 object SettingsJson {
     const val SCHEMA = 1
 
-    fun encode(settings: LauncherSettings): String =
-        JSONObject()
-            .put("schema", SCHEMA)
-            .put("settings", toJson(settings))
-            .toString(2)
+    fun encode(settings: LauncherSettings): String = Json.stringify(
+        linkedMapOf(
+            "schema" to SCHEMA,
+            "settings" to toMap(settings),
+        )
+    )
 
     fun decode(text: String): LauncherSettings {
-        val root = JSONObject(text)
-        val schema = root.optInt("schema", 0)
-        require(schema == SCHEMA) { "Неподдерживаемая версия файла: $schema" }
-        val json = root.optJSONObject("settings") ?: throw IllegalArgumentException("Нет секции settings")
-        return fromJson(json)
-    }
-
-    private fun toJson(settings: LauncherSettings): JSONObject {
-        val hidden = JSONArray()
-        settings.hiddenApps.sorted().forEach { hidden.put(it) }
-
-        val slots = JSONArray()
-        for (slot in settings.dockSlots) {
-            val item = JSONObject()
-            when (slot) {
-                is DockSlot.Builtin -> item.put("type", "builtin").put("action", slot.action.name)
-                is DockSlot.Pinned -> item
-                    .put("type", "pinned")
-                    .put("package", slot.packageName)
-                    .put("activity", slot.activityName)
-                    .put("label", slot.label)
-            }
-            slots.put(item)
+        val parsed = try {
+            Json.parse(text)
+        } catch (error: IllegalArgumentException) {
+            throw IllegalArgumentException("Некорректный JSON: ${error.message}")
         }
-
-        val counts = JSONObject()
-        for ((key, value) in settings.launchCounts) counts.put(key, value)
-
-        val order = JSONArray()
-        settings.appOrder.forEach { order.put(it) }
-
-        return JSONObject()
-            .put("palette", settings.paletteId.name)
-            .put("iconStyle", settings.iconStyle.name)
-            .put("iconSizeDp", settings.iconSizeDp)
-            .put("showLabels", settings.showLabels)
-            .put("gridColumns", settings.gridColumns)
-            .put("gridRows", settings.gridRows)
-            .put("sortMode", settings.sortMode.name)
-            .put("appOrder", order)
-            .put("hiddenApps", hidden)
-            .put("dockSlots", slots)
-            .put("animations", settings.animations)
-            .put("shadeEnabled", settings.shadeEnabled)
-            .put("rootCommandsEnabled", settings.rootCommandsEnabled)
-            .put("launchCounts", counts)
+        val root = asObject(parsed) ?: throw IllegalArgumentException("Корень файла должен быть объектом")
+        val schema = root.int("schema", 0)
+        require(schema == SCHEMA) { "Неподдерживаемая версия файла: $schema" }
+        val json = root.obj("settings") ?: throw IllegalArgumentException("Нет секции settings")
+        return fromMap(json)
     }
 
-    private fun fromJson(json: JSONObject): LauncherSettings {
+    private fun toMap(settings: LauncherSettings): Map<String, Any?> {
+        val hidden = settings.hiddenApps.sorted()
+        val order = settings.appOrder
+        val slots = settings.dockSlots.map { slot ->
+            when (slot) {
+                is DockSlot.Builtin -> linkedMapOf<String, Any?>(
+                    "type" to "builtin",
+                    "action" to slot.action.name,
+                )
+                is DockSlot.Pinned -> linkedMapOf<String, Any?>(
+                    "type" to "pinned",
+                    "package" to slot.packageName,
+                    "activity" to slot.activityName,
+                    "label" to slot.label,
+                )
+            }
+        }
+        val counts = LinkedHashMap<String, Any?>()
+        for ((key, value) in settings.launchCounts) counts[key] = value
+
+        return linkedMapOf(
+            "palette" to settings.paletteId.name,
+            "iconStyle" to settings.iconStyle.name,
+            "iconSizeDp" to settings.iconSizeDp,
+            "showLabels" to settings.showLabels,
+            "gridColumns" to settings.gridColumns,
+            "gridRows" to settings.gridRows,
+            "sortMode" to settings.sortMode.name,
+            "appOrder" to order,
+            "hiddenApps" to hidden,
+            "dockSlots" to slots,
+            "animations" to settings.animations,
+            "shadeEnabled" to settings.shadeEnabled,
+            "rootCommandsEnabled" to settings.rootCommandsEnabled,
+            "launchCounts" to counts,
+            "wallpaperDim" to settings.wallpaperDim,
+            "showClockWidget" to settings.showClockWidget,
+            "doubleTapSleep" to settings.doubleTapSleep,
+        )
+    }
+
+    private fun fromMap(json: Map<String, Any?>): LauncherSettings {
         val defaults = LauncherSettings()
-        val paletteId = enumOrNull<PaletteId>(json.optString("palette")) ?: defaults.paletteId
-        val iconStyle = enumOrNull<IconStyle>(json.optString("iconStyle")) ?: defaults.iconStyle
-        val sortMode = enumOrNull<SortMode>(json.optString("sortMode")) ?: defaults.sortMode
-        val iconSize = json.optInt("iconSizeDp", defaults.iconSizeDp).coerceIn(48, 72)
-        val columns = json.optInt("gridColumns", defaults.gridColumns).coerceIn(4, 5)
-        val rows = json.optInt("gridRows", defaults.gridRows).coerceIn(4, 5)
+        val paletteId = enumOrNull<PaletteId>(json.string("palette").orEmpty()) ?: defaults.paletteId
+        val iconStyle = enumOrNull<IconStyle>(json.string("iconStyle").orEmpty()) ?: defaults.iconStyle
+        val sortMode = enumOrNull<SortMode>(json.string("sortMode").orEmpty()) ?: defaults.sortMode
+        val iconSize = json.int("iconSizeDp", defaults.iconSizeDp).coerceIn(48, 72)
+        val columns = json.int("gridColumns", defaults.gridColumns).coerceIn(4, 5)
+        val rows = json.int("gridRows", defaults.gridRows).coerceIn(4, 5)
+        val wallpaperDim = json.int("wallpaperDim", defaults.wallpaperDim).coerceIn(0, 80)
 
         val hidden = LinkedHashSet<String>()
-        json.optJSONArray("hiddenApps")?.let { array ->
-            for (index in 0 until array.length()) {
-                val key = array.optString(index).takeIf { it.isNotBlank() }
-                if (key != null) hidden.add(key)
-            }
+        json.arr("hiddenApps")?.forEach { item ->
+            val key = (item as? String)?.takeIf { it.isNotBlank() }
+            if (key != null) hidden += key
         }
 
         val order = LinkedHashSet<String>()
-        json.optJSONArray("appOrder")?.let { array ->
-            for (index in 0 until array.length()) {
-                val key = array.optString(index).takeIf { it.isNotBlank() }
-                if (key != null) order.add(key)
-            }
+        json.arr("appOrder")?.forEach { item ->
+            val key = (item as? String)?.takeIf { it.isNotBlank() }
+            if (key != null) order += key
         }
 
         val slots = ArrayList<DockSlot>(DockSlots.SLOT_COUNT)
-        json.optJSONArray("dockSlots")?.let { array ->
-            for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
-                when (item.optString("type")) {
-                    "builtin" -> {
-                        val action = enumOrNull<DockAction>(item.optString("action")) ?: continue
-                        slots.add(DockSlot.Builtin(action))
-                    }
-                    "pinned" -> {
-                        val pkg = item.optString("package")
-                        val activity = item.optString("activity")
-                        if (pkg.isNotBlank() && activity.isNotBlank()) {
-                            slots.add(
-                                DockSlot.Pinned(
-                                    packageName = pkg,
-                                    activityName = activity,
-                                    label = item.optString("label").ifBlank { pkg },
-                                )
-                            )
-                        }
+        json.arr("dockSlots")?.forEach { item ->
+            if (slots.size >= DockSlots.SLOT_COUNT) return@forEach
+            val entry = asObject(item) ?: return@forEach
+            when (entry.string("type")) {
+                "builtin" -> {
+                    val action = enumOrNull<DockAction>(entry.string("action").orEmpty()) ?: return@forEach
+                    slots += DockSlot.Builtin(action)
+                }
+                "pinned" -> {
+                    val pkg = entry.string("package").orEmpty()
+                    val activity = entry.string("activity").orEmpty()
+                    if (pkg.isNotBlank() && activity.isNotBlank()) {
+                        slots += DockSlot.Pinned(
+                            packageName = pkg,
+                            activityName = activity,
+                            label = entry.string("label")?.takeIf { it.isNotBlank() } ?: pkg,
+                        )
                     }
                 }
-                if (slots.size == DockSlots.SLOT_COUNT) break
             }
-        }
-        while (slots.size < DockSlots.SLOT_COUNT) {
-            slots.add(DockSlots.DEFAULT[slots.size])
         }
 
         val counts = HashMap<String, Int>()
-        json.optJSONObject("launchCounts")?.let { objectJson ->
-            val keys = objectJson.keys()
-            while (keys.hasNext()) {
-                val key = keys.next()
-                val value = objectJson.optInt(key, 0)
-                if (value > 0) counts[key] = value
+        json.obj("launchCounts")?.forEach { (key, raw) ->
+            val value = when (raw) {
+                is Number -> raw.toInt()
+                is String -> raw.toIntOrNull() ?: 0
+                else -> 0
             }
+            if (key.isNotBlank() && value > 0) counts[key] = value
         }
 
         return LauncherSettings(
             paletteId = paletteId,
             iconStyle = iconStyle,
             iconSizeDp = iconSize,
-            showLabels = json.optBoolean("showLabels", defaults.showLabels),
+            showLabels = json.bool("showLabels", defaults.showLabels),
             gridColumns = columns,
             gridRows = rows,
             sortMode = sortMode,
             appOrder = order.toList(),
             hiddenApps = hidden,
-            dockSlots = slots,
-            animations = json.optBoolean("animations", defaults.animations),
-            shadeEnabled = json.optBoolean("shadeEnabled", defaults.shadeEnabled),
-            rootCommandsEnabled = json.optBoolean("rootCommandsEnabled", defaults.rootCommandsEnabled),
+            dockSlots = DockSlots.normalized(slots),
+            animations = json.bool("animations", defaults.animations),
+            shadeEnabled = json.bool("shadeEnabled", defaults.shadeEnabled),
+            rootCommandsEnabled = json.bool("rootCommandsEnabled", defaults.rootCommandsEnabled),
             launchCounts = counts,
+            wallpaperDim = wallpaperDim,
+            showClockWidget = json.bool("showClockWidget", defaults.showClockWidget),
+            doubleTapSleep = json.bool("doubleTapSleep", defaults.doubleTapSleep),
         )
     }
 

@@ -27,6 +27,7 @@ enum class RootCommand(val shell: String) {
             "am broadcast -a android.intent.action.AIRPLANE_MODE --ez state false"
     ),
     KSUD_VERSION("/data/adb/ksud -V"),
+    SCREEN_OFF("input keyevent 26"),
     REBOOT("svc power reboot"),
     REBOOT_RECOVERY("reboot recovery"),
     REBOOT_BOOTLOADER("reboot bootloader"),

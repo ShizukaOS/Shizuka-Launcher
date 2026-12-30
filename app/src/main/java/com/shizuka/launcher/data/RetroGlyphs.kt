@@ -18,12 +18,13 @@ enum class RetroGlyph {
     TIKTOK, GALLERY, ARCHIVE, SHIELD, SHIZUKU,
     VPN, HOME, RADIO, SEARCH, KEYBOARD,
     SEND, SAFE, LIVEBOOT, SIM, PINTEREST,
-    CODE, CONTROLS,
+    CODE, CONTROLS, DISCORD, TWITCH, SIGNAL, REDDIT,
+    SNAPCHAT, LINKEDIN, STEAM, NOTION,
 }
 
 object RetroGlyphLibrary {
 
-    const val VERSION = 4
+    const val VERSION = 5
 
     private const val SIZE = 32
     private val INK = RetroTones.INK
@@ -139,6 +140,14 @@ object RetroGlyphLibrary {
             RetroGlyph.PINTEREST -> drawPinterest(canvas)
             RetroGlyph.CODE -> drawCode(canvas)
             RetroGlyph.CONTROLS -> drawControls(canvas)
+            RetroGlyph.DISCORD -> drawDiscord(canvas)
+            RetroGlyph.TWITCH -> drawTwitch(canvas)
+            RetroGlyph.SIGNAL -> drawSignal(canvas)
+            RetroGlyph.REDDIT -> drawReddit(canvas)
+            RetroGlyph.SNAPCHAT -> drawSnapchat(canvas)
+            RetroGlyph.LINKEDIN -> drawLinkedin(canvas)
+            RetroGlyph.STEAM -> drawSteam(canvas)
+            RetroGlyph.NOTION -> drawNotion(canvas)
         }
     }
 
@@ -561,6 +570,109 @@ object RetroGlyphLibrary {
         }
     }
 
+    private fun drawDiscord(c: PixelCanvas) {
+        RetroBadge.draw(c, paper = false)
+        // Clyde: rounded controller face with wings, two eyes and a wide mouth.
+        c.fillRoundRect(5, 8, 22, 16, 7, LIGHT)
+        c.fillPoly(LIGHT, 7 to 20, 4 to 26, 11 to 23)
+        c.fillPoly(LIGHT, 25 to 20, 28 to 26, 21 to 23)
+        c.fillCircle(12f, 15f, 2.4f, INK)
+        c.fillCircle(20f, 15f, 2.4f, INK)
+        c.path(INK, 2, 11 to 20, 16 to 22, 21 to 20)
+    }
+
+    private fun drawTwitch(c: PixelCanvas) {
+        RetroBadge.draw(c, paper = false)
+        // Glitch speech bubble: blocky light outline, dark inset and two eye bars.
+        c.fillPoly(
+            LIGHT,
+            5 to 6, 26 to 6, 26 to 20, 20 to 20, 20 to 25,
+            15 to 25, 15 to 20, 5 to 20,
+        )
+        c.fillPoly(
+            DARK,
+            8 to 9, 23 to 9, 23 to 17, 18 to 17, 18 to 22,
+            17 to 22, 17 to 17, 8 to 17,
+        )
+        c.fillRect(11, 11, 2, 5, LIGHT)
+        c.fillRect(16, 11, 2, 5, LIGHT)
+    }
+
+    private fun drawSignal(c: PixelCanvas) {
+        RetroBadge.draw(c, paper = false)
+        // Speech bubble with a padlock keyhole.
+        c.fillRoundRect(5, 7, 22, 17, 6, MID)
+        c.fillRoundRect(5, 6, 22, 17, 6, LIGHT)
+        c.fillPoly(LIGHT, 9 to 21, 9 to 26, 15 to 21)
+        c.fillRect(14, 9, 4, 3, INK)
+        c.fillRoundRect(13, 11, 6, 6, 1, INK)
+        c.fillRect(15, 13, 2, 2, LIGHT)
+    }
+
+    private fun drawReddit(c: PixelCanvas) {
+        RetroBadge.draw(c, paper = true)
+        // Snoo: antenna, ears, ink head, light eyes and a smile.
+        c.line(16, 10, 16, 6, INK, 2)
+        c.fillCircle(16f, 5.5f, 2f, INK)
+        c.fillCircle(8f, 15f, 2.5f, INK)
+        c.fillCircle(24f, 15f, 2.5f, INK)
+        c.fillRoundRect(7, 10, 18, 14, 6, INK)
+        c.fillCircle(12f, 16f, 2.2f, LIGHT)
+        c.fillCircle(20f, 16f, 2.2f, LIGHT)
+        c.path(LIGHT, 2, 11 to 20, 16 to 22, 21 to 20)
+    }
+
+    private fun drawSnapchat(c: PixelCanvas) {
+        RetroBadge.draw(c, paper = true)
+        // White ghost with ink outline, domed head and wavy hem.
+        c.fillRoundRect(7, 6, 17, 17, 8, INK)
+        c.fillRect(7, 15, 17, 7, INK)
+        c.fillPoly(
+            INK,
+            7 to 21, 6 to 25, 10 to 23, 13 to 26, 16 to 23,
+            19 to 26, 22 to 23, 25 to 25, 24 to 21,
+        )
+        c.fillRoundRect(9, 8, 13, 14, 6, LIGHT)
+        c.fillRect(9, 15, 13, 6, LIGHT)
+        c.fillPoly(
+            LIGHT,
+            9 to 21, 9 to 23, 11 to 22, 13 to 24, 16 to 22,
+            19 to 24, 21 to 22, 23 to 23, 22 to 21,
+        )
+        c.fillCircle(13f, 14f, 1.4f, INK)
+        c.fillCircle(19f, 14f, 1.4f, INK)
+    }
+
+    private fun drawLinkedin(c: PixelCanvas) {
+        RetroBadge.draw(c, paper = true)
+        // Ink tile with the light "in" monogram.
+        c.fillRoundRect(5, 5, 21, 21, 3, INK)
+        c.fillRect(9, 9, 3, 3, LIGHT)
+        c.fillRect(9, 14, 3, 8, LIGHT)
+        c.fillRect(15, 14, 3, 8, LIGHT)
+        c.fillRect(17, 14, 4, 3, LIGHT)
+        c.fillRect(21, 14, 3, 8, LIGHT)
+    }
+
+    private fun drawSteam(c: PixelCanvas) {
+        RetroBadge.draw(c, paper = false)
+        // Piston: large joint circle, connecting arm and small joint.
+        c.line(10, 21, 19, 15, LIGHT, 4)
+        c.fillCircle(20f, 13f, 6.5f, LIGHT)
+        c.fillCircle(20f, 13f, 4.2f, DARK)
+        c.fillCircle(20f, 13f, 2.2f, LIGHT)
+        c.fillCircle(9f, 22f, 4.5f, LIGHT)
+        c.fillCircle(9f, 22f, 2.2f, DARK)
+    }
+
+    private fun drawNotion(c: PixelCanvas) {
+        RetroBadge.draw(c, paper = true)
+        // Framed page with a bold N.
+        c.fillRoundRect(5, 5, 21, 21, 3, INK)
+        c.fillRoundRect(8, 8, 15, 15, 1, LIGHT)
+        PixelFont.drawText(c, "N", 11, 9, INK, scale = 2)
+    }
+
     // ---------------------------------------------------------------------------------
     // Package / label matching
     // ---------------------------------------------------------------------------------
@@ -601,6 +713,14 @@ object RetroGlyphLibrary {
         if (has("sec.android.app.fm", "radio", "fm.player")) return RetroGlyph.RADIO
         if (has("com.android.chrome", "chrome", "chromium")) return RetroGlyph.CHROME
         if (has("mozilla", "firefox", "fennec")) return RetroGlyph.FIREFOX
+        if (has("discord")) return RetroGlyph.DISCORD
+        if (has("twitch")) return RetroGlyph.TWITCH
+        if (has("signal", "thoughtcrime.securesms", "whispersystems")) return RetroGlyph.SIGNAL
+        if (has("reddit")) return RetroGlyph.REDDIT
+        if (has("snapchat")) return RetroGlyph.SNAPCHAT
+        if (has("linkedin")) return RetroGlyph.LINKEDIN
+        if (has("valvesoftware", "steam")) return RetroGlyph.STEAM
+        if (has("notion")) return RetroGlyph.NOTION
         if (has("telegram")) return RetroGlyph.TELEGRAM
         if (has("whatsapp")) return RetroGlyph.WHATSAPP
         if (has("vkontakte", "com.vk.", "vk.messenger")) return RetroGlyph.VK
@@ -659,6 +779,14 @@ object RetroGlyphLibrary {
         if (has("радио", "radio", "fm")) return RetroGlyph.RADIO
         if (has("chrome", "хром")) return RetroGlyph.CHROME
         if (has("firefox", "фаерфокс", "mozilla")) return RetroGlyph.FIREFOX
+        if (has("discord", "дискорд")) return RetroGlyph.DISCORD
+        if (has("twitch", "твич")) return RetroGlyph.TWITCH
+        if (has("signal", "сигнал")) return RetroGlyph.SIGNAL
+        if (has("reddit", "реддит")) return RetroGlyph.REDDIT
+        if (has("snapchat", "снапчат")) return RetroGlyph.SNAPCHAT
+        if (has("linkedin", "линкедин")) return RetroGlyph.LINKEDIN
+        if (has("steam", "стим")) return RetroGlyph.STEAM
+        if (has("notion", "ноушен")) return RetroGlyph.NOTION
         if (has("telegram", "телеграм")) return RetroGlyph.TELEGRAM
         if (has("whatsapp", "ватсап", "вотсап")) return RetroGlyph.WHATSAPP
         if (has("вконтакте", "vkontakte", "вк", "vk")) return RetroGlyph.VK

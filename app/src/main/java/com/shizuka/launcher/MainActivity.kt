@@ -36,8 +36,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.shizuka.launcher.data.AppInfo
+import com.shizuka.launcher.data.AppOrdering
 import com.shizuka.launcher.data.AppRepository
 import com.shizuka.launcher.data.DockSlot
+import com.shizuka.launcher.data.DockSlots
 import com.shizuka.launcher.data.LauncherState
 import com.shizuka.launcher.data.RetroGlyph
 import com.shizuka.launcher.data.RetroGlyphLibrary
@@ -54,6 +56,7 @@ import com.shizuka.launcher.system.RootShell
 import com.shizuka.launcher.system.RootStatusRepository
 import com.shizuka.launcher.system.RootUiState
 import com.shizuka.launcher.system.ShadeRepository
+import com.shizuka.launcher.ui.AppSearchOverlay
 import com.shizuka.launcher.ui.DockAction
 import com.shizuka.launcher.ui.LauncherScreen
 import com.shizuka.launcher.ui.PAGE_COUNT
@@ -89,6 +92,7 @@ class MainActivity : ComponentActivity() {
         NONE,
         SETTINGS,
         SHADE,
+        SEARCH,
     }
 
     private val pageSwitchRequests = Channel<Int>(Channel.CONFLATED)
@@ -181,18 +185,14 @@ class MainActivity : ComponentActivity() {
                     val filtered = allApps.filterNot { it.key in settings.hiddenApps }
                     val positions = settings.appOrder.withIndex()
                         .associate { (index, key) -> key to index }
-                    val orderedReal = when (settings.sortMode) {
-                        SortMode.LABEL_ASC -> filtered
-                        SortMode.LABEL_DESC -> filtered.reversed()
-                        SortMode.MOST_USED -> filtered.sortedWith(
-                            compareByDescending<AppInfo> { settings.launchCounts[it.key] ?: 0 }
-                                .thenBy { it.label.lowercase(Locale.getDefault()) }
-                        )
-                        SortMode.CUSTOM -> filtered.sortedWith(
-                            compareBy<AppInfo> { positions[it.key] ?: Int.MAX_VALUE }
-                                .thenBy { it.label.lowercase(Locale.getDefault()) }
-                        )
-                    }
+                    val orderedReal = AppOrdering.order(
+                        items = filtered,
+                        mode = settings.sortMode,
+                        key = { it.key },
+                        label = { it.label },
+                        launchCounts = settings.launchCounts,
+                        appOrder = settings.appOrder,
+                    )
                     if (settings.sortMode == SortMode.CUSTOM) {
                         (listOf(settingsTile) + orderedReal).sortedWith(
                             compareBy<AppInfo> {
@@ -325,6 +325,21 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                fun sleepScreen() {
+                    if (!settings.rootCommandsEnabled) {
+                        showToast("Двойной тап: включите root-команды")
+                        return
+                    }
+                    scope.launch {
+                        val result = RootShell.run(RootCommand.SCREEN_OFF)
+                        if (!result.ok) {
+                            showToast(
+                                "Экран: ${result.output.ifBlank { "код ${result.exitCode}" }}"
+                            )
+                        }
+                    }
+                }
+
                 fun openNotificationAccess() {
                     val listenerIntent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -389,6 +404,37 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onDockSlotClick = onDockSlotClick,
+                        onPinToDock = { index, app ->
+                            settingsRepository.update { current ->
+                                current.copy(
+                                    dockSlots = DockSlots.replace(
+                                        current.dockSlots,
+                                        index,
+                                        DockSlot.Pinned(
+                                            packageName = app.packageName,
+                                            activityName = app.activityName,
+                                            label = app.label,
+                                        ),
+                                    )
+                                )
+                            }
+                        },
+                        onReorderDock = { from, to ->
+                            settingsRepository.update { current ->
+                                current.copy(
+                                    dockSlots = DockSlots.move(current.dockSlots, from, to)
+                                )
+                            }
+                        },
+                        onRemoveDockSlot = { index ->
+                            settingsRepository.update { current ->
+                                current.copy(
+                                    dockSlots = DockSlots.removePinned(current.dockSlots, index)
+                                )
+                            }
+                        },
+                        onOpenSearch = { overlay = Overlay.SEARCH },
+                        onSleep = { sleepScreen() },
                         onPageChanged = ::notifyPageChanged,
                         onOpenSettings = { overlay = Overlay.SETTINGS },
                         onOpenShade = openShade,
@@ -417,6 +463,15 @@ class MainActivity : ComponentActivity() {
                             onOpenNotificationAccess = { openNotificationAccess() },
                             onOpenSettings = { overlay = Overlay.SETTINGS },
                             onClose = { overlay = Overlay.NONE },
+                        )
+
+                        Overlay.SEARCH -> AppSearchOverlay(
+                            apps = visibleApps,
+                            onLaunch = { app ->
+                                launchApp(app)
+                                overlay = Overlay.NONE
+                            },
+                            onDismiss = { overlay = Overlay.NONE },
                         )
 
                         Overlay.NONE -> Unit
