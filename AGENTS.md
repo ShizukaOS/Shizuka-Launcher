@@ -38,6 +38,12 @@
 - The custom notification shade, quick actions, NLS service (`RetroShadeService`/`ShadeRepository`/`ShadeGrouping`), `QuickPanel`, and status-bar gesture accessibility service were removed completely; `AndroidManifest.xml` only declares `QUERY_ALL_PACKAGES` and `MainActivity` (no services, no extra permissions). Do not reintroduce them — the system notification shade must work normally.
 - `minSdk` 28: guard newer APIs (`TIRAMISU` for monochrome adaptive layers and newer `PackageManager` flag overloads).
 
+## README and architecture diagram
+- Before updating `README.md`, call the `gitdiagram` MCP tool for `shizukaos/shizuka-launcher` (`get_repository_diagram`, URL `https://gitdiagram.com/shizukaos/shizuka-launcher`) so the architecture diagram is refreshed first.
+- Keep the architecture diagram image near the top of `README.md` (under the title):
+  `[![Architecture diagram of shizukaos/shizuka-launcher](https://gitdiagram.com/shizukaos/shizuka-launcher/diagram.png)](https://gitdiagram.com/shizukaos/shizuka-launcher?utm_source=readme&utm_medium=picture)`
+- Keep `README.md` in sync with feature, settings/tab, test-count, and contract changes.
+
 ## Icon generator
 - Pipeline: hand-drawn 32×32 glyph (`RetroGlyphLibrary`, 50 glyphs, `VERSION = 5`) → procedural extraction from the real Drawable (`RetroIconGenerator`) → pixel-font monogram. Styles: `AUTO` (clean 4-tone posterisation), `GLYPH` (hand-drawn only), `SILHOUETTE` (plate flood-fill mask on a paper badge), `DITHER` (ordered 4×4 Bayer with flat-region snapping). `Bitmap.toRetroPixelArt(targetSize: Int = 32)` keeps its default contract: 32×32 full-frame ordered dithering, fixed palette, alpha < 128 transparent.
 - All icons share `RetroBadge` (27×27 rounded tile, INK outline, DARK or paper fill, hard diagonal drop shadow) and use only the active four-tone palette plus transparency.

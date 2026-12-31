@@ -1,5 +1,7 @@
 # Shizuka Launcher
 
+[![Architecture diagram of shizukaos/shizuka-launcher](https://gitdiagram.com/shizukaos/shizuka-launcher/diagram.png)](https://gitdiagram.com/shizukaos/shizuka-launcher?utm_source=readme&utm_medium=picture)
+
 Ретро-лончер для Android в стиле Classic Mac OS: плоские окна с фасками, четыре dithered-палитры, пиксельные иконки 32×32 и док с действиями. Написан на Kotlin + Jetpack Compose, единственный модуль — `:app`.
 
 ## Возможности
