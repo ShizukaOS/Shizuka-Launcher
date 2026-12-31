@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -806,10 +807,7 @@ class MainActivity : ComponentActivity() {
             )
         )
 
-        DockAction.BROWSER -> listOf(
-            // The default browser (or the system chooser when there is no default).
-            withLauncherFlags(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")))
-        )
+        DockAction.BROWSER -> defaultBrowserLaunchIntents()
 
         DockAction.CAMERA -> listOf(
             // Standard system camera entry point.
@@ -836,6 +834,45 @@ class MainActivity : ComponentActivity() {
             "com.android.settings",
             "com.samsung.android.settings",
         )
+    }
+
+    /**
+     * Launches the default browser like its launcher icon (no forced URL page).
+     * Resolves the system's default browser package and opens its normal launcher
+     * activity; falls back to CATEGORY_APP_BROWSER and common browser packages.
+     */
+    private fun defaultBrowserLaunchIntents(): List<Intent> {
+        val intents = mutableListOf<Intent>()
+        val defaultBrowserPackage: String? = try {
+            packageManager.resolveActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://localhost")),
+                PackageManager.MATCH_DEFAULT_ONLY,
+            )
+                ?.activityInfo
+                ?.packageName
+                ?.takeIf { it != "android" && it != packageName }
+        } catch (_: Exception) {
+            null
+        }
+        if (defaultBrowserPackage != null) {
+            packageManager.getLaunchIntentForPackage(defaultBrowserPackage)
+                ?.let(::withLauncherFlags)
+                ?.let(intents::add)
+        }
+        intents += withLauncherFlags(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)
+        )
+        intents += packageLaunchIntents(
+            "com.android.chrome",
+            "com.sec.android.app.sbrowser",
+            "org.mozilla.firefox",
+            "com.brave.browser",
+            "com.microsoft.emmx",
+            "com.opera.browser",
+            "com.duckduckgo.mobile.android",
+            "com.android.browser",
+        )
+        return intents
     }
 
     private fun packageLaunchIntents(vararg packageNames: String): List<Intent> =
