@@ -73,7 +73,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import com.shizuka.launcher.data.AppInfo
-import com.shizuka.launcher.data.ClockFormatter
 import com.shizuka.launcher.data.DockSlot
 import com.shizuka.launcher.data.DockSlots
 import com.shizuka.launcher.data.LauncherSettings
@@ -84,7 +83,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
-import java.util.Locale
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
@@ -101,11 +99,13 @@ private val DRAG_EDGE_ZONE = 44.dp
 private const val PAGE_FLIP_DELAY_MS = 420L
 private const val REORDER_ANIM_MS = 240
 private val SWIPE_SEARCH_DISTANCE = 56.dp
+private val LONG_PRESS_MENU_SLOP = 14.dp
 
 private data class DragState(
     val app: AppInfo,
     val originIndex: Int,
     val pointer: Offset,
+    val travel: Float = 0f,
     val targetIndex: Int?,
     val dockTargetIndex: Int? = null,
 )
@@ -119,7 +119,8 @@ private data class DragState(
  *
  * Long-press an app tile to drag it: the floating icon follows the finger, hovering
  * over a cell highlights the drop target, and holding near a page edge flips the pager.
- * On drop [onReorderApps] receives the new visible-app key order.
+ * On drop [onReorderApps] receives the new visible-app key order. Releasing a
+ * long-press without moving (Niagara-style) calls [onAppLongPress] instead.
  */
 @Composable
 fun LauncherScreen(
@@ -135,9 +136,9 @@ fun LauncherScreen(
     onRemoveDockSlot: (Int) -> Unit = {},
     onOpenSearch: () -> Unit = {},
     onSleep: () -> Unit = {},
+    onAppLongPress: (AppInfo) -> Unit = {},
     onPageChanged: (Int) -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenShade: (() -> Unit)?,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -177,6 +178,7 @@ fun LauncherScreen(
     val verticalPaddingPx = with(density) { GRID_V_PADDING.toPx() }
     val maxCellHeightPx = with(density) { GRID_MAX_CELL_HEIGHT.toPx() }
     val edgeZonePx = with(density) { DRAG_EDGE_ZONE.toPx() }
+    val menuSlopPx = with(density) { LONG_PRESS_MENU_SLOP.toPx() }
 
     val pages = remember(apps, pagerState.pageCount, settings.perPage) {
         val count = pagerState.pageCount
@@ -196,7 +198,7 @@ fun LauncherScreen(
     val latestOnPageChanged by rememberUpdatedState(onPageChanged)
     val latestOnSleep by rememberUpdatedState(onSleep)
     val latestOnOpenSearch by rememberUpdatedState(onOpenSearch)
-    val latestOnOpenShade by rememberUpdatedState(onOpenShade)
+    val latestOnAppLongPress by rememberUpdatedState(onAppLongPress)
     LaunchedEffect(pagerState) {
         snapshotFlow {
             if (pagerState.isScrollInProgress) null else pagerState.currentPage
@@ -291,8 +293,10 @@ fun LauncherScreen(
         if (newTarget != current.targetIndex || newDockTarget != current.dockTargetIndex) {
             haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
         }
+        val delta = pointer - current.pointer
         dragState = current.copy(
             pointer = pointer,
+            travel = current.travel + delta.getDistance(),
             targetIndex = newTarget,
             dockTargetIndex = newDockTarget,
         )
@@ -306,6 +310,10 @@ fun LauncherScreen(
         if (dockTarget != null) {
             haptic.performHapticFeedback(HapticFeedbackType.Confirm)
             onPinToDock(dockTarget, current.app)
+            return
+        }
+        if (current.travel < menuSlopPx) {
+            latestOnAppLongPress(current.app)
             return
         }
         val target = targetIndexAt(current.pointer) ?: current.targetIndex ?: return
@@ -402,9 +410,6 @@ fun LauncherScreen(
                     .onGloballyPositioned { rootCoordinates.value = it },
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    if (settings.showClockWidget) {
-                        ClockWidget(onDoubleTap = onSleep, onOpenShade = onOpenShade)
-                    }
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -424,20 +429,12 @@ fun LauncherScreen(
                             }
                             .pointerInput(Unit) {
                                 val searchDistancePx = SWIPE_SEARCH_DISTANCE.toPx()
-                                val shadeDistancePx = 24.dp.toPx()
-                                val shadeStripPx = 28.dp.toPx()
                                 var draggedUp = 0f
-                                var draggedDown = 0f
                                 var openedSearch = false
-                                var openedShade = false
-                                var fromShadeStrip = false
                                 detectVerticalDragGestures(
-                                    onDragStart = { startOffset ->
+                                    onDragStart = {
                                         draggedUp = 0f
-                                        draggedDown = 0f
                                         openedSearch = false
-                                        openedShade = false
-                                        fromShadeStrip = startOffset.y <= shadeStripPx
                                     },
                                     onVerticalDrag = { change, dragAmount ->
                                         if (dragState == null) {
@@ -447,27 +444,17 @@ fun LauncherScreen(
                                                     openedSearch = true
                                                     latestOnOpenSearch()
                                                 }
-                                            } else if (!openedShade && dragAmount > 0f && fromShadeStrip) {
-                                                draggedDown += dragAmount
-                                                if (draggedDown >= shadeDistancePx) {
-                                                    openedShade = true
-                                                    latestOnOpenShade?.invoke()
-                                                }
                                             }
                                             change.consume()
                                         }
                                     },
                                     onDragEnd = {
                                         draggedUp = 0f
-                                        draggedDown = 0f
                                         openedSearch = false
-                                        openedShade = false
                                     },
                                     onDragCancel = {
                                         draggedUp = 0f
-                                        draggedDown = 0f
                                         openedSearch = false
-                                        openedShade = false
                                     },
                                 )
                             },
@@ -573,7 +560,6 @@ fun LauncherScreen(
                         }
                     },
                     onOpenSettings = onOpenSettings,
-                    onOpenShade = onOpenShade,
                     onOpenSearch = onOpenSearch,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -625,105 +611,6 @@ fun LauncherScreen(
             }
         }
 
-        }
-    }
-}
-
-/**
- * Compact retro clock/date widget shown above the desktop grid. Double-tap turns the
- * screen off (when root commands and double-tap sleep are enabled).
- */
-@Composable
-private fun ClockWidget(
-    onDoubleTap: () -> Unit,
-    onOpenShade: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
-) {
-    val palette = LocalRetroPalette.current
-    val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
-    val currentOnOpenShade by rememberUpdatedState(onOpenShade)
-    var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            now = System.currentTimeMillis()
-            delay(1000L)
-        }
-    }
-    val locale = remember { Locale.getDefault() }
-    Row(
-        modifier = modifier
-            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 2.dp)
-            .fillMaxWidth()
-            .testTag("clock_widget")
-            .pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = { currentOnDoubleTap() })
-            }
-            .then(
-                if (onOpenShade != null) {
-                    Modifier.pointerInput(Unit) {
-                        var dragged = 0f
-                        var opened = false
-                        detectVerticalDragGestures(
-                            onDragStart = {
-                                dragged = 0f
-                                opened = false
-                            },
-                            onVerticalDrag = { change, dragAmount ->
-                                if (!opened && dragAmount > 0f) {
-                                    dragged += dragAmount
-                                    if (dragged >= 24.dp.toPx()) {
-                                        opened = true
-                                        currentOnOpenShade?.invoke()
-                                    }
-                                }
-                                change.consume()
-                            },
-                        )
-                    }
-                } else {
-                    Modifier
-                }
-            )
-            .retroBevel(backgroundColor = palette.panel)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = ClockFormatter.time(now, locale),
-            color = palette.textPrimary,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 20.sp,
-            lineHeight = 22.sp,
-            fontWeight = FontWeight.Bold,
-            style = TextStyle(
-                shadow = Shadow(
-                    color = palette.textShadow,
-                    offset = Offset(1.5f, 1.5f),
-                    blurRadius = 0f,
-                )
-            ),
-        )
-        Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = ClockFormatter.date(now, locale),
-                color = palette.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 9.sp,
-                lineHeight = 12.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = "SHIZUKA // DESKTOP CLOCK",
-                color = palette.textMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 7.sp,
-                lineHeight = 9.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
@@ -939,6 +826,15 @@ private fun AppTile(
     Column(
         modifier = modifier
             .onGloballyPositioned { tileCoordinates.value = it }
+            // Clickable sits outside the long-press detector: the detector sees the up
+            // event first, consumes it on a long-press release, and the tap handler is
+            // cancelled instead of launching the app when the Niagara menu opens.
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .pointerInput(app.key) {
                 detectDragGesturesAfterLongPress(
                     onDragStart = { localPosition ->
@@ -960,12 +856,6 @@ private fun AppTile(
                     onDragCancel = { currentOnDragCancel() },
                 )
             }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
             .padding(horizontal = 2.dp, vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -1019,8 +909,8 @@ private fun AppTile(
 }
 
 /**
- * Strict square page indicators in retro bevel style. Tap selects a page, long-press
- * opens Shizuka Control Panels, and a downward swipe pulls the Quick Panel shade.
+ * Strict square page indicators in retro bevel style. Tap selects a page and
+ * long-press opens Shizuka Control Panels.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1029,39 +919,12 @@ fun PageIndicator(
     pageCount: Int,
     onPageSelected: (Int) -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenShade: (() -> Unit)?,
     onOpenSearch: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalRetroPalette.current
-    val currentOnOpenShade by rememberUpdatedState(onOpenShade)
     Row(
-        modifier = modifier.then(
-            if (onOpenShade != null) {
-                Modifier.pointerInput(Unit) {
-                    var dragged = 0f
-                    var opened = false
-                    detectVerticalDragGestures(
-                        onDragStart = {
-                            dragged = 0f
-                            opened = false
-                        },
-                        onVerticalDrag = { change, dragAmount ->
-                            if (!opened && dragAmount > 0f) {
-                                dragged += dragAmount
-                                if (dragged >= 28.dp.toPx()) {
-                                    opened = true
-                                    currentOnOpenShade?.invoke()
-                                }
-                            }
-                            change.consume()
-                        },
-                    )
-                }
-            } else {
-                Modifier
-            }
-        ),
+        modifier = modifier,
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {

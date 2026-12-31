@@ -42,7 +42,6 @@ class SettingsModelTest {
         assertEquals("com.example.app/com.example.app.Main", pinned.key)
         assertEquals(listOf("AUTO", "GLYPH", "SILHOUETTE", "DITHER"), IconStyle.entries.map { it.name })
         assertEquals(0, defaults.wallpaperDim)
-        assertTrue(defaults.showClockWidget)
         assertTrue(defaults.doubleTapSleep)
     }
 }

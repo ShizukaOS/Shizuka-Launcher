@@ -319,7 +319,7 @@ private fun DockButton(
     val currentOnDragCancel by rememberUpdatedState(onDragCancel)
     val label = when (slot) {
         is DockSlot.Builtin -> slot.action.label
-        is DockSlot.Pinned -> slot.label
+        is DockSlot.Pinned -> app?.label ?: slot.label
     }
     val sunken = pressed || isDropTarget
 

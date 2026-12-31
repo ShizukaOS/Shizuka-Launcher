@@ -29,6 +29,7 @@ class SettingsJsonTest {
             sortMode = SortMode.CUSTOM,
             appOrder = listOf("a/b", "c/d"),
             hiddenApps = linkedSetOf("x/y", "z/w"),
+            customLabels = mapOf("a/b" to "Моё приложение", "c/d" to "Mail"),
             dockSlots = listOf(
                 DockSlot.Pinned(
                     packageName = "com.example.app",
@@ -41,11 +42,9 @@ class SettingsJsonTest {
                 DockSlot.Builtin(DockAction.SETTINGS),
             ),
             animations = false,
-            shadeEnabled = false,
             rootCommandsEnabled = true,
             launchCounts = mapOf("a/b" to 7, "c/d" to 1),
             wallpaperDim = 45,
-            showClockWidget = false,
             doubleTapSleep = false,
         )
 
@@ -92,8 +91,42 @@ class SettingsJsonTest {
         assertEquals(DockSlots.DEFAULT[1], decoded.dockSlots[1])
         assertEquals(mapOf("a/b" to 2), decoded.launchCounts)
         assertEquals(0, decoded.wallpaperDim)
-        assertTrue(decoded.showClockWidget)
         assertTrue(decoded.doubleTapSleep)
+        assertTrue(decoded.customLabels.isEmpty())
+        assertFalse(SettingsJson.encode(decoded).contains("shadeEnabled"))
+        assertFalse(SettingsJson.encode(decoded).contains("statusBarSwipeEnabled"))
+    }
+
+    @Test
+    fun decodeClampsCustomLabels() {
+        val longLabel = "Очень длинное название приложения ".repeat(4)
+        val json = """
+            {
+              "schema": 1,
+              "settings": {
+                "customLabels": {
+                  "a/b": "  Короткое имя  ",
+                  "long/key": "$longLabel",
+                  "blank/value": "   ",
+                  "bad/number": 42,
+                  "": "без ключа"
+                }
+              }
+            }
+        """.trimIndent()
+
+        val decoded = SettingsJson.decode(json)
+        assertEquals("Короткое имя", decoded.customLabels["a/b"])
+        assertEquals("Очень длинное название приложения Очень", decoded.customLabels["long/key"])
+        assertTrue(decoded.customLabels["long/key"]!!.length <= 40)
+        assertFalse(decoded.customLabels.containsKey("blank/value"))
+        assertFalse(decoded.customLabels.containsKey("bad/number"))
+        assertFalse(decoded.customLabels.containsKey(""))
+        assertEquals(2, decoded.customLabels.size)
+
+        val encoded = SettingsJson.encode(decoded)
+        assertTrue(encoded.contains("\"customLabels\""))
+        assertEquals(decoded, SettingsJson.decode(encoded))
     }
 
     @Test
@@ -146,7 +179,6 @@ class SettingsJsonTest {
             decoded.dockSlots,
         )
         assertEquals(mapOf("a/b" to 4, "str" to 6), decoded.launchCounts)
-        assertTrue(decoded.showClockWidget)
 
         val negativeDim = SettingsJson.decode(
             """{"schema":1,"settings":{"wallpaperDim":-20,"iconSizeDp":1,"gridColumns":9,"gridRows":1}}"""

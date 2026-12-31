@@ -53,7 +53,6 @@ class SettingsRepositoryInstrumentedTest {
         assertEquals(PaletteId.GRAPHITE, repository.settings.value.paletteId)
         assertEquals(IconStyle.AUTO, repository.settings.value.iconStyle)
         assertEquals(0, repository.settings.value.wallpaperDim)
-        assertTrue(repository.settings.value.showClockWidget)
         assertTrue(repository.settings.value.doubleTapSleep)
     }
 
@@ -68,7 +67,6 @@ class SettingsRepositoryInstrumentedTest {
                 gridColumns = 5,
                 gridRows = 5,
                 wallpaperDim = 35,
-                showClockWidget = false,
                 doubleTapSleep = false,
                 dockSlots = DockSlots.replace(
                     current.dockSlots,
@@ -90,7 +88,6 @@ class SettingsRepositoryInstrumentedTest {
         assertEquals(5, value.gridColumns)
         assertEquals(5, value.gridRows)
         assertEquals(35, value.wallpaperDim)
-        assertFalse(value.showClockWidget)
         assertFalse(value.doubleTapSleep)
         assertEquals(
             DockSlot.Pinned("com.example.alpha", "com.example.alpha.MainActivity", "Альфа"),
@@ -108,11 +105,9 @@ class SettingsRepositoryInstrumentedTest {
                 appOrder = listOf("a/1", "b/2"),
                 hiddenApps = setOf("h/1"),
                 animations = false,
-                shadeEnabled = false,
                 rootCommandsEnabled = true,
                 launchCounts = mapOf("a/1" to 4),
                 wallpaperDim = 50,
-                showClockWidget = false,
                 doubleTapSleep = false,
                 dockSlots = DockSlots.replace(
                     current.dockSlots,

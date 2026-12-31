@@ -65,4 +65,37 @@ class DockSlotsTest {
         assertEquals(start, DockSlots.removePinned(start, 1))
         assertEquals(start, DockSlots.removePinned(start, 8))
     }
+
+    @Test
+    fun indexOfPinnedAndRemovePinnedAppHandleDuplicates() {
+        val start = DockSlots.replace(
+            DockSlots.replace(DockSlots.DEFAULT, 0, pinnedA),
+            3,
+            pinnedB,
+        )
+        assertEquals(0, DockSlots.indexOfPinned(start, pinnedA.key))
+        assertEquals(3, DockSlots.indexOfPinned(start, pinnedB.key))
+        assertEquals(null, DockSlots.indexOfPinned(start, "com.c/com.c.Main"))
+
+        val removed = DockSlots.removePinnedApp(start, pinnedA.key)
+        assertEquals(DockSlots.DEFAULT[0], removed[0])
+        assertEquals(pinnedB, removed[3])
+        assertEquals(null, DockSlots.indexOfPinned(removed, pinnedA.key))
+    }
+
+    @Test
+    fun pinMovesExistingAppToNewSlotWithoutDuplicates() {
+        val start = DockSlots.replace(DockSlots.DEFAULT, 0, pinnedA)
+        val moved = DockSlots.pin(start, 4, pinnedA)
+        assertEquals(DockSlots.DEFAULT[0], moved[0])
+        assertEquals(pinnedA, moved[4])
+
+        val replaced = DockSlots.pin(moved, 2, pinnedB)
+        assertEquals(pinnedA, replaced[4])
+        assertEquals(pinnedB, replaced[2])
+        assertEquals(DockSlots.DEFAULT[2], moved[2])
+
+        assertEquals(start, DockSlots.pin(start, -1, pinnedB))
+        assertEquals(start, DockSlots.pin(start, 5, pinnedB))
+    }
 }

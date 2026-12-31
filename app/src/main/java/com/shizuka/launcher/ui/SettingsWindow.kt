@@ -74,11 +74,9 @@ fun SettingsWindow(
     apps: List<AppInfo>,
     repository: SettingsRepository,
     rootState: RootUiState,
-    shadeConnected: Boolean,
     onCheckRoot: () -> Unit,
     onReadKsud: () -> Unit,
     onPowerAction: (PowerAction) -> Unit,
-    onOpenNotificationAccess: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -183,7 +181,7 @@ fun SettingsWindow(
                     .padding(horizontal = 8.dp, vertical = 8.dp),
             ) {
                 RetroSegmented(
-                    options = listOf("ВИД", "СТОЛ", "ДОК", "ПАНЕЛЬ", "СИСТЕМА"),
+                    options = listOf("ВИД", "СТОЛ", "ДОК", "СИСТЕМА"),
                     selectedIndex = tab,
                     onSelect = { tab = it },
                     fontSize = 9.sp,
@@ -205,12 +203,6 @@ fun SettingsWindow(
                         settings = settings,
                         repository = repository,
                         onEditSlot = { dockPickerIndex = it },
-                    )
-                    3 -> PanelTab(
-                        settings = settings,
-                        repository = repository,
-                        shadeConnected = shadeConnected,
-                        onOpenNotificationAccess = onOpenNotificationAccess,
                     )
                     else -> SystemTab(
                         settings = settings,
@@ -343,12 +335,6 @@ private fun AppearanceTab(
         steps = 80,
     )
     SettingsHint("Полупрозрачный слой поверх живых обоев (0–80 %). Корневой фон остаётся прозрачным.")
-
-    RetroCheckbox(
-        checked = settings.showClockWidget,
-        onCheckedChange = { checked -> repository.update { it.copy(showClockWidget = checked) } },
-        label = "ВИДЖЕТ ЧАСОВ И ДАТЫ",
-    )
 
     if (apps.isNotEmpty()) {
         RetroSectionTitle("ПРЕДПРОСМОТР")
@@ -497,48 +483,6 @@ private fun DockTab(
         fontSize = 9.sp,
     )
     SettingsHint("Сброс возвращает пять встроенных действий: Терминал, Файлы, Браузер, Камера, Настройки.")
-}
-
-@Composable
-private fun PanelTab(
-    settings: LauncherSettings,
-    repository: SettingsRepository,
-    shadeConnected: Boolean,
-    onOpenNotificationAccess: () -> Unit,
-) {
-    val palette = LocalRetroPalette.current
-    RetroSectionTitle("ШТОРКА УВЕДОМЛЕНИЙ")
-    RetroCheckbox(
-        checked = settings.shadeEnabled,
-        onCheckedChange = { checked -> repository.update { it.copy(shadeEnabled = checked) } },
-        label = "СВАЙП ВНИЗ ОТКРЫВАЕТ ШТОРКУ",
-    )
-    Spacer(Modifier.heightIn(min = 4.dp))
-    Text(
-        text = if (shadeConnected) {
-            "СЛУШАТЕЛЬ УВЕДОМЛЕНИЙ: ПОДКЛЮЧЁН"
-        } else {
-            "СЛУШАТЕЛЬ УВЕДОМЛЕНИЙ: НЕ ПОДКЛЮЧЁН"
-        },
-        color = if (shadeConnected) palette.textPrimary else palette.textMuted,
-        fontFamily = FontFamily.Monospace,
-        fontSize = 10.sp,
-        lineHeight = 14.sp,
-        fontWeight = FontWeight.Bold,
-    )
-    Spacer(Modifier.heightIn(min = 6.dp))
-    Row(modifier = Modifier.fillMaxWidth()) {
-        RetroButton(
-            text = "[ ДОСТУП К УВЕДОМЛЕНИЯМ ]",
-            onClick = onOpenNotificationAccess,
-            modifier = Modifier.weight(1f),
-            fontSize = 10.sp,
-        )
-    }
-    Spacer(Modifier.heightIn(min = 6.dp))
-    SettingsHint("Свайп вниз в верхней зоне экрана или по индикатору страниц открывает шторку. Закрытие — кнопка [x], клик по затемнению или Back.")
-    SettingsHint("Быстрые действия в шторке: WI-FI, ДАННЫЕ, САМОЛЁТ, BLUETOOTH. Без root они открывают системные настройки.")
-    SettingsHint("Уведомления группируются по приложениям: иконка, счётчик, сворачивание группы, кнопки действий и открытие уведомления нажатием.")
 }
 
 @Composable

@@ -49,6 +49,7 @@ class LauncherScreenTest {
         var removedDock: Int? = null
         var searchCount = 0
         var sleepCount = 0
+        var longPressed: AppInfo? = null
         val pages = mutableListOf<Int>()
     }
 
@@ -80,9 +81,9 @@ class LauncherScreenTest {
                     onRemoveDockSlot = { recorder.removedDock = it },
                     onOpenSearch = { recorder.searchCount++ },
                     onSleep = { recorder.sleepCount++ },
+                    onAppLongPress = { recorder.longPressed = it },
                     onPageChanged = { recorder.pages += it },
                     onOpenSettings = {},
-                    onOpenShade = {},
                     onRetry = {},
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -120,16 +121,10 @@ class LauncherScreenTest {
     }
 
     @Test
-    fun clockWidgetFollowsSetting() {
-        setLauncher(settings = LauncherSettings(showClockWidget = true))
-        rule.onNodeWithTag("clock_widget").assertExists()
-        rule.onNodeWithText("SHIZUKA // DESKTOP CLOCK").assertExists()
-    }
-
-    @Test
-    fun clockWidgetHiddenWhenDisabled() {
-        setLauncher(settings = LauncherSettings(showClockWidget = false))
+    fun clockWidgetIsRemovedFromDesktop() {
+        setLauncher()
         rule.onNodeWithTag("clock_widget").assertDoesNotExist()
+        rule.onNodeWithText("SHIZUKA // DESKTOP CLOCK").assertDoesNotExist()
     }
 
     @Test
@@ -186,14 +181,6 @@ class LauncherScreenTest {
     }
 
     @Test
-    fun doubleTapClockCallsSleep() {
-        val recorder = setLauncher()
-        rule.onNodeWithTag("clock_widget").performTouchInput { doubleClick() }
-        rule.waitForIdle()
-        rule.runOnIdle { assertEquals(1, recorder.sleepCount) }
-    }
-
-    @Test
     fun draggingAppOntoEmptyCellReordersApps() {
         val recorder = setLauncher()
         val target = centerOf("app_tile_${gamma.key}")
@@ -214,6 +201,35 @@ class LauncherScreenTest {
         rule.runOnIdle {
             assertEquals(0 to alpha, recorder.pinned)
             assertNull(recorder.reordered)
+        }
+    }
+
+    @Test
+    fun longPressWithoutDragOpensAppMenuCallback() {
+        val recorder = setLauncher()
+        val center = centerOf("app_tile_${alpha.key}")
+        rule.onRoot().performTouchInput {
+            down(center)
+            advanceEventTime(700)
+            up()
+        }
+        rule.waitForIdle()
+        rule.runOnIdle {
+            assertEquals(alpha, recorder.longPressed)
+            assertNull(recorder.reordered)
+            assertNull(recorder.pinned)
+            assertNull(recorder.launched)
+        }
+    }
+
+    @Test
+    fun longPressThenDragDoesNotOpenAppMenu() {
+        val recorder = setLauncher()
+        val target = centerOf("app_tile_${gamma.key}")
+        dragTagToPoint("app_tile_${alpha.key}", target)
+        rule.runOnIdle {
+            assertNull(recorder.longPressed)
+            assertEquals(listOf(beta.key, gamma.key, alpha.key), recorder.reordered)
         }
     }
 

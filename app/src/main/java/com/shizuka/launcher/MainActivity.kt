@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -41,27 +42,23 @@ import com.shizuka.launcher.data.AppRepository
 import com.shizuka.launcher.data.DockSlot
 import com.shizuka.launcher.data.DockSlots
 import com.shizuka.launcher.data.LauncherState
+import com.shizuka.launcher.data.MAX_CUSTOM_LABEL_LENGTH
 import com.shizuka.launcher.data.RetroGlyph
 import com.shizuka.launcher.data.RetroGlyphLibrary
 import com.shizuka.launcher.data.RetroIconGenerator
 import com.shizuka.launcher.data.SettingsRepository
 import com.shizuka.launcher.data.SortMode
-import com.shizuka.launcher.system.QuickAction
-import com.shizuka.launcher.system.QuickActionsController
-import com.shizuka.launcher.system.QuickResult
-import com.shizuka.launcher.system.QuickState
 import com.shizuka.launcher.system.RootAccess
 import com.shizuka.launcher.system.RootCommand
 import com.shizuka.launcher.system.RootShell
 import com.shizuka.launcher.system.RootStatusRepository
 import com.shizuka.launcher.system.RootUiState
-import com.shizuka.launcher.system.ShadeRepository
+import com.shizuka.launcher.ui.AppContextSheet
 import com.shizuka.launcher.ui.AppSearchOverlay
 import com.shizuka.launcher.ui.DockAction
 import com.shizuka.launcher.ui.LauncherScreen
 import com.shizuka.launcher.ui.PAGE_COUNT
 import com.shizuka.launcher.ui.PowerAction
-import com.shizuka.launcher.ui.QuickPanel
 import com.shizuka.launcher.ui.RetroAppPickerDialog
 import com.shizuka.launcher.ui.SettingsWindow
 import com.shizuka.launcher.ui.theme.RetroPalettes
@@ -91,12 +88,14 @@ class MainActivity : ComponentActivity() {
     private enum class Overlay {
         NONE,
         SETTINGS,
-        SHADE,
         SEARCH,
     }
 
     private val pageSwitchRequests = Channel<Int>(Channel.CONFLATED)
     private var switchPageReceiverRegistered = false
+    private var packageChangeReceiverRegistered = false
+    private var packageChangeTick by mutableIntStateOf(0)
+    private var homeResetTick by mutableIntStateOf(0)
 
     private val switchPageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -105,6 +104,18 @@ class MainActivity : ComponentActivity() {
             if (requestedPage >= 0) {
                 Log.d(TAG, "SWITCH_PAGE -> $requestedPage")
                 pageSwitchRequests.trySend(requestedPage)
+            }
+        }
+    }
+
+    private val packageChangeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_PACKAGE_ADDED,
+                Intent.ACTION_PACKAGE_REMOVED,
+                Intent.ACTION_PACKAGE_CHANGED,
+                Intent.ACTION_PACKAGE_REPLACED,
+                -> packageChangeTick++
             }
         }
     }
@@ -121,15 +132,26 @@ class MainActivity : ComponentActivity() {
 
             ShizukaTheme(palette = palette) {
                 val repository = remember { AppRepository.get(context) }
-                val quickController = remember { QuickActionsController(context) }
                 val scope = rememberCoroutineScope()
 
                 var reloadToken by remember { mutableIntStateOf(0) }
                 var overlay by remember { mutableStateOf(Overlay.NONE) }
                 var pickerForAction by remember { mutableStateOf<DockAction?>(null) }
                 var rootState by remember { mutableStateOf(RootUiState()) }
-                var quickState by remember { mutableStateOf(QuickState()) }
-                val shadeConnected by ShadeRepository.connected.collectAsState()
+                var contextAppKey by remember { mutableStateOf<String?>(null) }
+
+                // Pressing the system Home button while a panel/menu is open returns to
+                // the desktop instead of leaving the overlay on top of the home screen.
+                LaunchedEffect(homeResetTick) {
+                    if (homeResetTick > 0) {
+                        overlay = Overlay.NONE
+                        contextAppKey = null
+                        pickerForAction = null
+                    }
+                }
+                val dataRevision = remember(reloadToken, packageChangeTick) {
+                    reloadToken to packageChangeTick
+                }
 
                 val cachedApps = remember(settings.iconStyle, settings.paletteId) {
                     repository.cachedApps(settings.iconStyle, settings.paletteId)
@@ -142,7 +164,7 @@ class MainActivity : ComponentActivity() {
                     },
                     key1 = settings.iconStyle,
                     key2 = settings.paletteId,
-                    key3 = reloadToken,
+                    key3 = dataRevision,
                 ) {
                     // Keep the already rendered desktop on screen while refreshing
                     // (style/palette switch or activity recreation); only show the
@@ -161,7 +183,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                val allApps = (launcherState as? LauncherState.Ready)?.apps.orEmpty()
+                val rawApps = (launcherState as? LauncherState.Ready)?.apps.orEmpty()
+                val allApps = remember(rawApps, settings.customLabels) {
+                    rawApps.map { app ->
+                        val custom = settings.customLabels[app.key]
+                        if (custom != null) app.copy(label = custom) else app
+                    }
+                }
                 val settingsTile = remember(settings.paletteId) {
                     val icon = RetroIconGenerator.canvasToBitmap(
                         RetroGlyphLibrary.render(RetroGlyph.CONTROLS),
@@ -182,6 +210,8 @@ class MainActivity : ComponentActivity() {
                     settings.launchCounts,
                     settingsTile,
                 ) {
+                    // allApps already carries custom display labels, so ordering,
+                    // search and the dock all see the same renamed text.
                     val filtered = allApps.filterNot { it.key in settings.hiddenApps }
                     val positions = settings.appOrder.withIndex()
                         .associate { (index, key) -> key to index }
@@ -236,12 +266,6 @@ class MainActivity : ComponentActivity() {
                         RootStatusRepository.detectManagers(context)
                     }
                     rootState = rootState.copy(managers = managers)
-                }
-
-                LaunchedEffect(overlay) {
-                    if (overlay == Overlay.SHADE) {
-                        quickState = withContext(Dispatchers.IO) { quickController.readState() }
-                    }
                 }
 
                 fun showToast(message: String) {
@@ -313,18 +337,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                fun toggleQuick(action: QuickAction) {
-                    scope.launch {
-                        val result = quickController.toggle(action, settings.rootCommandsEnabled)
-                        quickState = withContext(Dispatchers.IO) { quickController.readState() }
-                        when (result) {
-                            is QuickResult.Success -> showToast(result.message)
-                            is QuickResult.Failure -> showToast(result.message)
-                            QuickResult.OpenedSettings -> Unit
-                        }
-                    }
-                }
-
                 fun sleepScreen() {
                     if (!settings.rootCommandsEnabled) {
                         showToast("Двойной тап: включите root-команды")
@@ -340,13 +352,102 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                fun openNotificationAccess() {
-                    val listenerIntent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                fun openAppInfo(app: AppInfo) {
+                    val intent = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:${app.packageName}"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (!startActivitySafely(intent)) {
+                        showToast("Не удалось открыть настройки приложения")
+                    }
+                }
+
+                fun openUsageAccess(app: AppInfo) {
+                    val direct = Intent(
+                        Settings.ACTION_USAGE_ACCESS_SETTINGS,
+                        Uri.parse("package:${app.packageName}"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (startActivitySafely(direct)) return
+                    val fallback = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    if (!startActivitySafely(listenerIntent)) {
-                        startActivitySafely(
-                            Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (!startActivitySafely(fallback)) {
+                        showToast("Не удалось открыть статистику использования")
+                    }
+                }
+
+                fun uninstallApp(app: AppInfo) {
+                    contextAppKey = null
+                    val intent = Intent(
+                        Intent.ACTION_DELETE,
+                        Uri.parse("package:${app.packageName}"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (!startActivitySafely(intent)) {
+                        showToast("Не удалось открыть удаление приложения")
+                    }
+                }
+
+                fun hideApp(app: AppInfo) {
+                    contextAppKey = null
+                    settingsRepository.update { current ->
+                        current.copy(
+                            hiddenApps = current.hiddenApps + app.key,
+                            dockSlots = DockSlots.removePinnedApp(current.dockSlots, app.key),
                         )
+                    }
+                    showToast("Приложение скрыто. Вернуть: НАСТРОЙКИ → СТОЛ → СКРЫТЫЕ ПРИЛОЖЕНИЯ")
+                }
+
+                fun pinAppToSlot(app: AppInfo, index: Int) {
+                    contextAppKey = null
+                    settingsRepository.update { current ->
+                        current.copy(
+                            dockSlots = DockSlots.pin(
+                                current.dockSlots,
+                                index,
+                                DockSlot.Pinned(
+                                    packageName = app.packageName,
+                                    activityName = app.activityName,
+                                    label = app.label,
+                                ),
+                            )
+                        )
+                    }
+                    showToast("Закреплено в доке: слот ${index + 1}")
+                }
+
+                fun unpinApp(app: AppInfo) {
+                    contextAppKey = null
+                    settingsRepository.update { current ->
+                        current.copy(
+                            dockSlots = DockSlots.removePinnedApp(current.dockSlots, app.key)
+                        )
+                    }
+                    showToast("Откреплено от дока")
+                }
+
+                fun renameApp(app: AppInfo, originalLabel: String, newLabel: String) {
+                    contextAppKey = null
+                    val trimmed = newLabel.trim().take(MAX_CUSTOM_LABEL_LENGTH)
+                    val displayLabel = if (trimmed.isBlank() || trimmed == originalLabel) {
+                        originalLabel
+                    } else {
+                        trimmed
+                    }
+                    settingsRepository.update { current ->
+                        val labels = current.customLabels.toMutableMap()
+                        if (displayLabel == originalLabel) {
+                            labels.remove(app.key)
+                        } else {
+                            labels[app.key] = displayLabel
+                        }
+                        val slots = DockSlots.normalized(current.dockSlots).map { slot ->
+                            if (slot is DockSlot.Pinned && slot.key == app.key) {
+                                slot.copy(label = displayLabel)
+                            } else {
+                                slot
+                            }
+                        }
+                        current.copy(customLabels = labels, dockSlots = slots)
                     }
                 }
 
@@ -376,14 +477,30 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                val openShade: (() -> Unit)? = if (settings.shadeEnabled) {
-                    { overlay = Overlay.SHADE }
-                } else {
-                    null
+                val contextApp = contextAppKey?.let { key ->
+                    visibleApps.firstOrNull { it.key == key }
+                }
+                val contextOriginalLabel = contextAppKey?.let { key ->
+                    rawApps.firstOrNull { it.key == key }?.label
+                } ?: contextApp?.label.orEmpty()
+                val contextIsSystemApp = contextApp?.let { app ->
+                    isSystemPackage(app.packageName)
+                } ?: false
+                val contextPinnedSlot = contextApp?.let { app ->
+                    DockSlots.indexOfPinned(settings.dockSlots, app.key)
                 }
 
-                BackHandler(enabled = overlay != Overlay.NONE) {
-                    overlay = Overlay.NONE
+                LaunchedEffect(contextAppKey, visibleApps) {
+                    if (contextAppKey != null && contextApp == null) {
+                        contextAppKey = null
+                    }
+                }
+
+                BackHandler(enabled = contextAppKey != null || overlay != Overlay.NONE) {
+                    when {
+                        contextAppKey != null -> contextAppKey = null
+                        else -> overlay = Overlay.NONE
+                    }
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -407,7 +524,7 @@ class MainActivity : ComponentActivity() {
                         onPinToDock = { index, app ->
                             settingsRepository.update { current ->
                                 current.copy(
-                                    dockSlots = DockSlots.replace(
+                                    dockSlots = DockSlots.pin(
                                         current.dockSlots,
                                         index,
                                         DockSlot.Pinned(
@@ -435,9 +552,11 @@ class MainActivity : ComponentActivity() {
                         },
                         onOpenSearch = { overlay = Overlay.SEARCH },
                         onSleep = { sleepScreen() },
+                        onAppLongPress = { app ->
+                            if (app.key != SETTINGS_TILE_KEY) contextAppKey = app.key
+                        },
                         onPageChanged = ::notifyPageChanged,
                         onOpenSettings = { overlay = Overlay.SETTINGS },
-                        onOpenShade = openShade,
                         onRetry = { reloadToken++ },
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -448,21 +567,10 @@ class MainActivity : ComponentActivity() {
                             apps = allApps,
                             repository = settingsRepository,
                             rootState = rootState,
-                            shadeConnected = shadeConnected,
                             onCheckRoot = { checkRoot() },
                             onReadKsud = { readKsud() },
                             onPowerAction = { action -> runPower(action) },
-                            onOpenNotificationAccess = { openNotificationAccess() },
                             onDismiss = { overlay = Overlay.NONE },
-                        )
-
-                        Overlay.SHADE -> QuickPanel(
-                            quickState = quickState,
-                            rootCommandsEnabled = settings.rootCommandsEnabled,
-                            onToggleQuick = { action -> toggleQuick(action) },
-                            onOpenNotificationAccess = { openNotificationAccess() },
-                            onOpenSettings = { overlay = Overlay.SETTINGS },
-                            onClose = { overlay = Overlay.NONE },
                         )
 
                         Overlay.SEARCH -> AppSearchOverlay(
@@ -475,6 +583,37 @@ class MainActivity : ComponentActivity() {
                         )
 
                         Overlay.NONE -> Unit
+                    }
+
+                    contextApp?.let { app ->
+                        AppContextSheet(
+                            app = app,
+                            originalLabel = contextOriginalLabel,
+                            isSystemApp = contextIsSystemApp,
+                            pinnedSlot = contextPinnedSlot,
+                            dockSlots = settings.dockSlots,
+                            onPinToSlot = { index -> pinAppToSlot(app, index) },
+                            onUnpin = { unpinApp(app) },
+                            onHide = { hideApp(app) },
+                            onUninstall = { uninstallApp(app) },
+                            onOpenAppInfo = {
+                                contextAppKey = null
+                                openAppInfo(app)
+                            },
+                            onRename = { newLabel ->
+                                renameApp(app, contextOriginalLabel, newLabel)
+                            },
+                            onOpenUsageAccess = {
+                                contextAppKey = null
+                                openUsageAccess(app)
+                            },
+                            onOpenSettings = {
+                                contextAppKey = null
+                                overlay = Overlay.SETTINGS
+                            },
+                            onDismiss = { contextAppKey = null },
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                 }
 
@@ -493,6 +632,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
+            homeResetTick++
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         if (!switchPageReceiverRegistered) {
@@ -506,6 +653,22 @@ class MainActivity : ComponentActivity() {
             )
             switchPageReceiverRegistered = true
         }
+        if (!packageChangeReceiverRegistered) {
+            val packageFilter = IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_ADDED)
+                addAction(Intent.ACTION_PACKAGE_REMOVED)
+                addAction(Intent.ACTION_PACKAGE_CHANGED)
+                addAction(Intent.ACTION_PACKAGE_REPLACED)
+                addDataScheme("package")
+            }
+            ContextCompat.registerReceiver(
+                this,
+                packageChangeReceiver,
+                packageFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            packageChangeReceiverRegistered = true
+        }
     }
 
     override fun onStop() {
@@ -517,7 +680,25 @@ class MainActivity : ComponentActivity() {
             }
             switchPageReceiverRegistered = false
         }
+        if (packageChangeReceiverRegistered) {
+            try {
+                unregisterReceiver(packageChangeReceiver)
+            } catch (_: IllegalArgumentException) {
+                // Already unregistered by the framework; nothing to clean up.
+            }
+            packageChangeReceiverRegistered = false
+        }
         super.onStop()
+    }
+
+    private fun isSystemPackage(packageName: String): Boolean {
+        if (packageName == this.packageName) return true
+        return try {
+            val info = packageManager.getApplicationInfo(packageName, 0)
+            (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+        } catch (_: Exception) {
+            true
+        }
     }
 
     /**

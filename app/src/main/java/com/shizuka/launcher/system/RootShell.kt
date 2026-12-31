@@ -12,20 +12,6 @@ import java.util.concurrent.TimeUnit
  */
 enum class RootCommand(val shell: String) {
     ID("id"),
-    WIFI_ENABLE("svc wifi enable"),
-    WIFI_DISABLE("svc wifi disable"),
-    DATA_ENABLE("svc data enable"),
-    DATA_DISABLE("svc data disable"),
-    BLUETOOTH_ENABLE("svc bluetooth enable"),
-    BLUETOOTH_DISABLE("svc bluetooth disable"),
-    AIRPLANE_ENABLE(
-        "settings put global airplane_mode_on 1; " +
-            "am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true"
-    ),
-    AIRPLANE_DISABLE(
-        "settings put global airplane_mode_on 0; " +
-            "am broadcast -a android.intent.action.AIRPLANE_MODE --ez state false"
-    ),
     KSUD_VERSION("/data/adb/ksud -V"),
     SCREEN_OFF("input keyevent 26"),
     REBOOT("svc power reboot"),

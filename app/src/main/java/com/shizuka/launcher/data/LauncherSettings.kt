@@ -91,7 +91,39 @@ object DockSlots {
         if (current[index] !is DockSlot.Pinned) return current
         return replace(current, index, DEFAULT[index])
     }
+
+    /** Returns the slot index holding a pinned app with [key], or null if absent. */
+    fun indexOfPinned(slots: List<DockSlot>, key: String): Int? {
+        val index = normalized(slots).indexOfFirst { it is DockSlot.Pinned && it.key == key }
+        return index.takeIf { it >= 0 }
+    }
+
+    /** Removes every pinned slot for the app [key], restoring built-ins in those slots. */
+    fun removePinnedApp(slots: List<DockSlot>, key: String): List<DockSlot> {
+        var result = normalized(slots)
+        for (index in 0 until SLOT_COUNT) {
+            val slot = result[index]
+            if (slot is DockSlot.Pinned && slot.key == key) {
+                result = replace(result, index, DEFAULT[index])
+            }
+        }
+        return result
+    }
+
+    /**
+     * Pins [slot] at [index]. Any earlier pinned slot for the same app key is
+     * restored to its built-in action first, so an app never occupies two slots.
+     */
+    fun pin(slots: List<DockSlot>, index: Int, slot: DockSlot): List<DockSlot> {
+        if (index !in 0 until SLOT_COUNT) return normalized(slots)
+        val key = (slot as? DockSlot.Pinned)?.key
+        val base = if (key != null) removePinnedApp(slots, key) else normalized(slots)
+        return replace(base, index, slot)
+    }
 }
+
+/** Maximum length of a user-defined app label. */
+const val MAX_CUSTOM_LABEL_LENGTH: Int = 40
 
 data class LauncherSettings(
     val paletteId: PaletteId = PaletteId.GRAPHITE,
@@ -104,15 +136,14 @@ data class LauncherSettings(
     /** Desktop order saved by drag-and-drop, as `package/activity` keys. */
     val appOrder: List<String> = emptyList(),
     val hiddenApps: Set<String> = emptySet(),
+    /** User-defined display labels keyed by `package/activity`. */
+    val customLabels: Map<String, String> = emptyMap(),
     val dockSlots: List<DockSlot> = DockSlots.DEFAULT,
     val animations: Boolean = true,
-    val shadeEnabled: Boolean = true,
     val rootCommandsEnabled: Boolean = false,
     val launchCounts: Map<String, Int> = emptyMap(),
     /** Wallpaper dimming in percent (0..80). */
     val wallpaperDim: Int = 0,
-    /** Desktop clock/date widget visibility. */
-    val showClockWidget: Boolean = true,
     /** Double-tap on an empty desktop cell turns the screen off (requires root commands). */
     val doubleTapSleep: Boolean = true,
 ) {
@@ -162,6 +193,10 @@ object SettingsJson {
         }
         val counts = LinkedHashMap<String, Any?>()
         for ((key, value) in settings.launchCounts) counts[key] = value
+        val labels = LinkedHashMap<String, Any?>()
+        for ((key, value) in settings.customLabels.toSortedMap()) {
+            if (key.isNotBlank() && value.isNotBlank()) labels[key] = value
+        }
 
         return linkedMapOf(
             "palette" to settings.paletteId.name,
@@ -173,13 +208,12 @@ object SettingsJson {
             "sortMode" to settings.sortMode.name,
             "appOrder" to order,
             "hiddenApps" to hidden,
+            "customLabels" to labels,
             "dockSlots" to slots,
             "animations" to settings.animations,
-            "shadeEnabled" to settings.shadeEnabled,
             "rootCommandsEnabled" to settings.rootCommandsEnabled,
             "launchCounts" to counts,
             "wallpaperDim" to settings.wallpaperDim,
-            "showClockWidget" to settings.showClockWidget,
             "doubleTapSleep" to settings.doubleTapSleep,
         )
     }
@@ -239,6 +273,12 @@ object SettingsJson {
             if (key.isNotBlank() && value > 0) counts[key] = value
         }
 
+        val labels = LinkedHashMap<String, String>()
+        json.obj("customLabels")?.forEach { (key, raw) ->
+            val label = (raw as? String)?.trim()?.take(MAX_CUSTOM_LABEL_LENGTH)?.trim()
+            if (key.isNotBlank() && !label.isNullOrBlank()) labels[key] = label
+        }
+
         return LauncherSettings(
             paletteId = paletteId,
             iconStyle = iconStyle,
@@ -249,13 +289,12 @@ object SettingsJson {
             sortMode = sortMode,
             appOrder = order.toList(),
             hiddenApps = hidden,
+            customLabels = labels,
             dockSlots = DockSlots.normalized(slots),
             animations = json.bool("animations", defaults.animations),
-            shadeEnabled = json.bool("shadeEnabled", defaults.shadeEnabled),
             rootCommandsEnabled = json.bool("rootCommandsEnabled", defaults.rootCommandsEnabled),
             launchCounts = counts,
             wallpaperDim = wallpaperDim,
-            showClockWidget = json.bool("showClockWidget", defaults.showClockWidget),
             doubleTapSleep = json.bool("doubleTapSleep", defaults.doubleTapSleep),
         )
     }

@@ -130,8 +130,8 @@ class AppSearchOverlayTest {
         rule.onNodeWithText("[ ЗАКРЫТЬ ]").performClick()
         rule.runOnIdle { assertEquals(1, dismissCount) }
 
-        // Top-left corner of the scrim, outside the centered panel.
-        rule.onRoot().performTouchInput { click(Offset(4f, 4f)) }
+        // Left edge of the scrim, outside the inset panel (below the status bar inset).
+        rule.onRoot().performTouchInput { click(Offset(4f, center.y)) }
         rule.runOnIdle { assertEquals(2, dismissCount) }
     }
 }

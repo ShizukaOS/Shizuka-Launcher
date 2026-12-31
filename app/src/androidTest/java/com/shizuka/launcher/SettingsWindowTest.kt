@@ -57,11 +57,9 @@ class SettingsWindowTest {
     private fun setWindow(
         apps: List<com.shizuka.launcher.data.AppInfo> = listOf(alpha, beta),
         rootState: RootUiState = RootUiState(),
-        shadeConnected: Boolean = false,
         onCheckRoot: () -> Unit = {},
         onReadKsud: () -> Unit = {},
         onPowerAction: (PowerAction) -> Unit = {},
-        onOpenNotificationAccess: () -> Unit = {},
         onDismiss: () -> Unit = {},
     ) {
         rule.setContent {
@@ -72,11 +70,9 @@ class SettingsWindowTest {
                     apps = apps,
                     repository = repository,
                     rootState = rootState,
-                    shadeConnected = shadeConnected,
                     onCheckRoot = onCheckRoot,
                     onReadKsud = onReadKsud,
                     onPowerAction = onPowerAction,
-                    onOpenNotificationAccess = onOpenNotificationAccess,
                     onDismiss = onDismiss,
                 )
             }
@@ -96,8 +92,7 @@ class SettingsWindowTest {
         rule.onNodeWithText("ДОК").performClick()
         rule.onNodeWithText("СЛОТЫ ДОКА").assertExists()
 
-        rule.onNodeWithText("ПАНЕЛЬ").performClick()
-        rule.onNodeWithText("ШТОРКА УВЕДОМЛЕНИЙ").assertExists()
+        rule.onNodeWithText("ПАНЕЛЬ").assertDoesNotExist()
 
         rule.onNodeWithText("СИСТЕМА").performClick()
         rule.onNodeWithText("ROOT-ИНТЕГРАЦИЯ").assertExists()
@@ -124,9 +119,7 @@ class SettingsWindowTest {
             .performClick()
         rule.runOnIdle { assertFalse(repository.settings.value.animations) }
 
-        rule.onNodeWithText("ВИДЖЕТ ЧАСОВ И ДАТЫ").performScrollTo().performClick()
-        rule.runOnIdle { assertFalse(repository.settings.value.showClockWidget) }
-
+        rule.onNodeWithText("ВИДЖЕТ ЧАСОВ И ДАТЫ").assertDoesNotExist()
         rule.onNodeWithText("ЗАТЕМНЕНИЕ ОБОЕВ: 0%", useUnmergedTree = true)
             .performScrollTo()
             .assertExists()
@@ -188,26 +181,11 @@ class SettingsWindowTest {
     }
 
     @Test
-    fun panelTabShowsConnectionAndTogglesShade() {
-        var accessClicks = 0
-        setWindow(shadeConnected = true, onOpenNotificationAccess = { accessClicks++ })
-        rule.onNodeWithText("ПАНЕЛЬ").performClick()
-
-        rule.onNodeWithText("СЛУШАТЕЛЬ УВЕДОМЛЕНИЙ: ПОДКЛЮЧЁН").assertExists()
-        rule.onNodeWithText("СВАЙП ВНИЗ ОТКРЫВАЕТ ШТОРКУ").performClick()
-        rule.runOnIdle { assertFalse(repository.settings.value.shadeEnabled) }
-
-        rule.onNodeWithText("[ ДОСТУП К УВЕДОМЛЕНИЯМ ]").performClick()
-        rule.runOnIdle { assertEquals(1, accessClicks) }
-    }
-
-    @Test
     fun systemTabResetAllRequiresConfirmation() {
         repository.update { current ->
             current.copy(
                 paletteId = PaletteId.AMBER,
                 wallpaperDim = 40,
-                showClockWidget = false,
                 dockSlots = DockSlots.replace(
                     current.dockSlots,
                     0,
